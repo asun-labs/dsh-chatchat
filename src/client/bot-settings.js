@@ -71,10 +71,10 @@ export function SwitchRow({ label, hint, on, disabled, onChange }) {
 
 function modelHint(bot, roster) {
   const shown = modelOf(bot, roster)
-  if (shown === undefined) return t('Uses the Seal model by default. Choose one here only to override it.')
+  if (shown === undefined) return t('Set a model in Models and providers.')
   if (!shown.served && (roster.models ?? []).length > 0) return t('This model is not available now. Pick another one.')
-  if (bot.appliedModel && bot.appliedModel === bot.model) return t('Every message of this Bot runs on it.')
-  return t('Applies from the next message.')
+  if (bot.model !== shown.ref) return t('Follows the global default model.')
+  return t('Every message of this Bot runs on it.')
 }
 
 // The selection ring of a picker cell follows the shape: a 1px line 3px outside it.

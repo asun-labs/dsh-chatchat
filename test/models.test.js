@@ -42,7 +42,7 @@ test('a model that needs a key is never a default or a fallback, though a Bot ke
   assert.equal(rt.isUsable(undefined), false)
   assert.equal(await rt.desiredModel({ model: 'deepseek/deepseek-v4-pro' }), 'deepseek/deepseek-v4-pro')
   assert.equal(await rt.desiredModel({ model: 'gone/model', appliedModel: 'deepseek/deepseek-v4-pro' }), 'ollama/kimi-k3')
-  assert.equal(await rt.desiredModel({ model: 'gone/model', appliedModel: 'ollama/deepseek-v4-pro' }), 'ollama/deepseek-v4-pro')
+  assert.equal(await rt.desiredModel({ model: 'gone/model', appliedModel: 'ollama/deepseek-v4-pro' }), 'ollama/kimi-k3')
 })
 
 test('with every model needing a key, nothing is picked', async () => {
@@ -61,10 +61,10 @@ test('a model is named by its ref, or by an id or name only one provider serves'
   await assert.rejects(rt.resolveModel('kimi'), /not available\. Available models: deepseek\/deepseek-v4\.1-flash/)
 })
 
-test('a Bot runs on its own model, else the one it last ran on, else the default', async () => {
+test('a Bot uses its pin while served and the profile default after deletion', async () => {
   const rt = runtime({ provider: 'ollama', model: 'kimi-k3' })
   assert.equal(await rt.desiredModel({ model: 'deepseek/deepseek-v4-pro', appliedModel: 'ollama/kimi-k3' }), 'deepseek/deepseek-v4-pro')
-  assert.equal(await rt.desiredModel({ model: 'gone/model', appliedModel: 'deepseek/deepseek-v4-pro' }), 'deepseek/deepseek-v4-pro')
+  assert.equal(await rt.desiredModel({ model: 'gone/model', appliedModel: 'deepseek/deepseek-v4-pro' }), 'ollama/kimi-k3')
   assert.equal(await rt.desiredModel({ model: 'gone/model' }), 'ollama/kimi-k3')
 })
 
@@ -92,10 +92,10 @@ test('choosing a Bot model leaves the user\'s DSH default model as it was', asyn
   assert.deepEqual(writes, ['deepseek/deepseek-v4-pro', 'ollama/kimi-k3', 'deepseek/deepseek-v4.1-flash', 'ollama/kimi-k3', 'ollama/kimi-k3'])
 })
 
-test('a Bot with no model yet changes nothing until the user picks one', async () => {
+test('a Bot with no pin follows the profile default regardless of its last request', async () => {
   const rt = runtime({ provider: 'ollama', model: 'kimi-k3' })
-  assert.equal(await rt.desiredModel({ appliedModel: 'deepseek/deepseek-v4-pro' }), undefined)
-  assert.equal(await rt.desiredModel({}), undefined)
+  assert.equal(await rt.desiredModel({ appliedModel: 'deepseek/deepseek-v4-pro' }), 'ollama/kimi-k3')
+  assert.equal(await rt.desiredModel({}), 'ollama/kimi-k3')
   await rt.catalog()
   assert.equal(rt.cachedDefault(), 'ollama/kimi-k3')
 })
@@ -145,6 +145,35 @@ test('a fresh catalog sees a model list changed in DSH settings at once', async 
   assert.deepEqual((await rt.catalog({ fresh: true })).filter(entry => entry.provider === 'deepseek').map(entry => entry.id), ['deepseek-flash', 'deepseek-v4-pro'])
 })
 
+test('open Bot sessions switch after global changes and block requests when no model remains', async () => {
+  let route = { provider: 'deepseek', model: 'v4-flash' }
+  const agent = { id: 'b1', model: { current: () => route, select: next => { route = next } } }
+  const agents = { list: () => [agent], get: id => id === agent.id ? agent : undefined }
+  const { rt, saved, providers, listeners } = bench({ services: { agents } })
+  const bot = { id: agent.id, appliedModel: 'deepseek/v4-flash' }
+  rt.state.bots[bot.id] = bot
+  rt.botOf = id => rt.state.bots[id]
+  rt.selfOf = id => id
+
+  await listeners.get('agent/created')({ agent })
+  assert.deepEqual(route, { provider: 'stepfun', model: 'step-5' })
+  assert.equal(rt.effectiveModel(bot), 'stepfun/step-5')
+
+  bot.model = 'stepfun/step-5'
+  delete providers.stepfun
+  await listeners.get('llm/adapters-updated')()
+  assert.equal(rt.effectiveModel(bot), 'deepseek/v4-flash')
+  assert.deepEqual(route, { provider: 'deepseek', model: 'v4-flash' })
+  const preStep = listeners.get('agent/pre-step')
+  assert.equal(await preStep({ agent, modelSelection: route }, () => 'enter'), 'enter')
+
+  delete providers.deepseek
+  await listeners.get('settings/document-updated')()
+  assert.equal(rt.effectiveModel(bot), undefined)
+  await assert.rejects(preStep({ agent, modelSelection: route }, () => assert.fail('no model can receive the request')), /No model is configured/)
+  assert.deepEqual(saved, [])
+})
+
 test('applying a Bot model leaves the DSH default as the user set it', async () => {
   const { rt, selected, current } = bench()
   const bot = { id: 'b1', model: 'deepseek/v4-flash' }
@@ -152,6 +181,16 @@ test('applying a Bot model leaves the DSH default as the user set it', async () 
   assert.deepEqual(selected, ['b1:deepseek/v4-flash'])
   assert.deepEqual(current(), { provider: 'stepfun', model: 'step-5' })
   assert.equal(bot.appliedModel, 'deepseek/v4-flash')
+})
+
+test('applying a pin to a resumed native session does not save a global default', async () => {
+  const { rt, selected, saved } = bench()
+  const routes = []
+  rt.ctx.sessionController.resolveAgent = async () => ({ agent: { model: { select: route => routes.push(route) } } })
+  await rt.selectSessionModel('cold', { provider: 'deepseek', model: 'v4-flash' })
+  assert.deepEqual(routes, [{ provider: 'deepseek', model: 'v4-flash' }])
+  assert.deepEqual(selected, [])
+  assert.deepEqual(saved, [])
 })
 
 test('a Bot model applies its thinking level, and only re-selects on a change', async () => {
@@ -282,18 +321,21 @@ test('every Bot re-pinned off a refused route re-selects its Session', async () 
 })
 
 // The sync key must see the filtered catalog: the catalog itself does not change
-// on a refusal, so an unfiltered key would never run the sync again.
-test('a refusal changes the sync key, so the next sync applies what the records say', async () => {
-  const { rt, selected } = bench({ providers: { external: ['default'], deepseek: ['v4-flash'] } })
+// on a refusal, but a live session can still drift and needs to follow its Bot.
+test('sync refreshes a live session that drifted after a provider refusal', async () => {
+  let current = { provider: 'deepseek', model: 'v4-flash' }
+  const agent = { id: 'b1', model: { current: () => current, select: route => { current = route } } }
+  const { rt } = bench({ providers: { external: ['default'], deepseek: ['v4-flash'] }, services: { agents: { list: () => [agent] } } })
   const bot = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' }
   rt.state.bots = { b1: bot }
+  rt.selfOf = id => id
+  rt.botOf = id => rt.state.bots[id]
   await rt.catalog()
   await rt.syncModels()
   await rt.routeRefused('external/default')
-  // The Session drifted meanwhile — its own picker can move it without telling us.
-  delete bot.appliedModel
+  current = { provider: 'external', model: 'default' }
   await rt.syncModels()
-  assert.deepEqual(selected, ['b1:deepseek/v4-flash'])
+  assert.deepEqual(current, { provider: 'deepseek', model: 'v4-flash' })
 })
 
 // A refused route is chosen again only once its provider serves other models: the same
@@ -323,7 +365,7 @@ test('a greeting waits for the provider of its Bot model to register', async () 
     listeners.get('llm/adapters-updated')?.()
   }, 20)
   assert.equal(await waiting, 'stepfun/step-5')
-  assert.equal(await rt.waitForModel({}, 5000), undefined)
+  assert.equal(await rt.waitForModel({}, 5000), 'stepfun/step-5')
 })
 
 test('a key set or a sign-in lifts what blocked a Bot; a key removed, a sign-out, a provider or a settings change only re-reads', async () => {

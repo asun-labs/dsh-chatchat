@@ -38,9 +38,11 @@ export function groupModels(models) {
 const servedOf = (roster, ref) => (roster.models ?? []).find(model => model.ref === ref)
 const nameOf = model => (model.id === 'default' && isLocalRoute(model.ref) ? t('CLI default') : model.name)
 
-// What a Bot runs on, for display: the chosen model, else the one it last ran on.
+// Use the host's effective route, including an explicit null for no model.
 export function modelOf(bot, roster) {
-  const ref = bot.model ?? bot.appliedModel
+  const pinned = bot.model ?? bot.appliedModel
+  const ref = bot.effectiveModel !== undefined ? bot.effectiveModel
+    : isLocalRoute(pinned) || servedOf(roster, pinned) ? pinned : undefined
   if (!ref) return undefined
   const served = servedOf(roster, ref)
   const [provider, ...rest] = ref.split('/')
@@ -331,8 +333,8 @@ export function useAgentModels(actions) {
 export function ModelMenu({ bot, roster, actions, run, wide = false, inherited = false, onPick, onPickEffort, withEfforts = true }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu()
   const [reading, readModels] = useAgentModels(actions)
-  const shown = modelOf(bot, roster)
-  const current = bot.model ?? bot.appliedModel
+  const shown = modelOf(inherited && onPick && !bot.model ? { ...bot, effectiveModel: roster.defaultModel } : bot, roster)
+  const current = shown?.ref
   const local = isLocalRoute(current)
   const served = servedOf(roster, current)
   const reasoning = useEfforts(served, withEfforts ? current : undefined, actions)
@@ -356,7 +358,7 @@ export function ModelMenu({ bot, roster, actions, run, wide = false, inherited =
   const pick = (ref) => {
     close()
     if (onPick) onPick(ref)
-    else if (ref !== current || !bot.model) void run(actions.updateBot(bot.id, { model: ref }))
+    else if (ref !== bot.model) void run(actions.updateBot(bot.id, { model: ref }))
   }
   const pickEffort = (effort) => {
     if (onPickEffort) onPickEffort(effort)
@@ -365,20 +367,22 @@ export function ModelMenu({ bot, roster, actions, run, wide = false, inherited =
   const models = modelsFor(roster.models, current)
   const manage = local ? undefined : manageModels(actions)
   const hasEfforts = withEfforts && effortStops(reasoning).length > 0
+  const placeholder = t(inherited ? 'Model not configured' : 'Choose a model')
   return h(Fragment, null,
     h('button', {
       ref: button, type: 'button', className: 'bt-model-trigger', 'data-wide': wide || undefined,
-      'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': t('Model: {model}', { model: shown?.name ?? (inherited ? t('Use Seal model') : t('none')) }),
+      'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-label': t('Model: {model}', { model: shown?.name ?? placeholder }),
       'data-missing': shown !== undefined && !shown.served && models.length > 0 ? '' : undefined, onClick: toggle,
     },
     h('span', { className: 'bt-model-copy' },
-      h('span', { className: 'bt-model-name' }, shown?.name ?? t(inherited ? 'Use Seal model' : 'Choose a model')),
+      h('span', { className: 'bt-model-name' }, shown?.name ?? placeholder),
       shown ? h('span', { className: 'bt-model-provider' }, shown.served || models.length === 0
         ? (!withEfforts || effortLabel === undefined ? shown.provider : `${shown.provider} · ${effortLabel}`)
         : t('{provider} · not available', { provider: shown.provider })) : null),
     h(Caret)),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': t('Model for {name}', { name: bot.name }), style: shownPlace, 'data-leaving': leaving || undefined },
       h('div', { className: 'bt-model-scroll' },
+        inherited && !local && bot.model ? h('button', { type: 'button', role: 'menuitem', onClick: () => pick(null) }, h('span', { className: 'bt-menu-label' }, t('Follow global default'))) : null,
         models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, opening })
           : local ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in Seal Harness yet.')),
         reading ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null),
@@ -403,11 +407,12 @@ export function ModelChoiceDock({ sessionId, useRoster, actions, inheritDefaultM
   const models = modelsFor(roster.models)
   // A model whose provider has no API key fails every turn, so it is no choice.
   const usable = models.filter(model => !model.needsKey)
-  // 宿主接入中，未固定模型表示沿用宿主；有可用默认模型时不要求重复选择。
-  if (!bot.model && inheritDefaultModel && usable.some(model => model.ref === roster.defaultModel)) return null
+  if (bot.effectiveModel !== undefined) {
+    if (bot.effectiveModel !== null) return null
+  } else if (!bot.model && inheritDefaultModel && usable.some(model => model.ref === roster.defaultModel)) return null
   const lost = bot.model ? !models.some(model => model.ref === bot.model) : false
   // An unknown catalog (none listed) cannot tell a lost model from a slow provider.
-  if (bot.model && (!lost || models.length === 0)) return null
+  if (bot.effectiveModel === undefined && bot.model && (!lost || models.length === 0)) return null
   // The missing key is taken here, through the host.
   const keyFor = usable.length === 0 && actions.setProviderKey ? models.find(model => model.needsKey) : undefined
   const manage = manageModels(actions)
@@ -419,7 +424,7 @@ export function ModelChoiceDock({ sessionId, useRoster, actions, inheritDefaultM
       .finally(() => setBusy(''))
   }
   // The pick reads as the Bot's own first message, with the choices as replies under it.
-  const text = lost
+  const text = lost && usable.length > 0
     ? t('{model} is not available anymore. Pick another model for me.', { model: bot.model.split('/').slice(1).join('/') })
     : keyFor
       ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider })

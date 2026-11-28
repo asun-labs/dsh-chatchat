@@ -36,7 +36,7 @@ test('template creation binds before use, persists its snapshot, rolls back fail
   assert.deepEqual(bot.template, reference)
   assert.equal(bound[0].bot.id, bot.id)
   const restored = { id: bot.id, session: { id: bot.id } }
-  await ctx.listeners.get('agent/created')[0]({ agent: restored })
+  for (const listener of ctx.listeners.get('agent/created')) await listener({ agent: restored })
   assert.equal(bound.at(-1).agent, restored, 'native Session creation restores template abilities before the first request')
   await rt.updateBot(bot.id, { instructions: 'Independent edit' })
   assert.equal(bot.instructions, 'Independent edit')

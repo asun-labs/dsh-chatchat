@@ -8,10 +8,10 @@ import { randomRobotAvatar } from './robot-avatars.js'
 import { DEFAULT_SHAPES, DEFAULT_COLORS } from './characters.js'
 import { ChevronLeftIcon, CloseIcon } from './icons.js'
 import { useEscape } from './overlay-hooks.js'
-import { createPayload, freshBotName, startModel } from './bot-draft.js'
+import { createPayload, freshBotName, teamModel } from './bot-draft.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
-import { agentAvatar, modelsFor, routeOf } from './agent-routes.js'
+import { agentAvatar, routeOf } from './agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
 
@@ -30,7 +30,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [name, setName] = useState(start?.name ?? '')
   const [instructions, setInstructions] = useState(start?.instructions ?? '')
   const [mode, setMode] = useState('model')
-  const [model, setModel] = useState(() => startModel(roster))
+  const [model, setModel] = useState(() => teamModel(roster))
   const [agentModel, setAgentModel] = useState('')
   const [ownLook, setOwnLook] = useState(false)
   const [effort, setEffort] = useState(undefined)
@@ -54,7 +54,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setError('')
     setBusy(true)
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image: local && !ownLook ? null : image, model: chosen, effort: local ? undefined : effort, brief, instructions, ownLook, sectionId: start?.sectionId }))
+      const bot = await actions.createBot(createPayload({ name: finalName, look, image: local && !ownLook ? null : image, model: chosen || null, effort: local ? undefined : effort, brief, instructions, ownLook, sectionId: start?.sectionId }))
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -110,11 +110,14 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
     !local || chosen !== '' ? h('div', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
-      h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: local ? undefined : effort }, roster, actions, wide: true, onPick: (ref) => { if (local) { setAgentModel(ref); return } setModel(ref); setEffort(undefined) }, onPickEffort: picked => setEffort(picked ?? null) }),
+      h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: local ? undefined : effort }, roster, actions, wide: true,
+        ...(local ? {} : { inherited: true }),
+        onPick: (ref) => { if (local) { setAgentModel(ref); return } setModel(ref ?? ''); setEffort(undefined) },
+        onPickEffort: picked => setEffort(picked ?? null), withEfforts: local || Boolean(chosen) }),
       h('span', { className: 'bt-note' }, chosen
         ? t('The Bot runs on this model. You can change it later in its details.')
-        : modelsFor(roster.models).length > 0
-          ? t('Pick a model here, or the Bot asks for one in its chat.')
+        : roster.defaultModel
+          ? t('Follows the global default model.')
           : t('Add a provider and a model in Seal Harness first, or pick one in the Bot\'s chat later.'))) : null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },

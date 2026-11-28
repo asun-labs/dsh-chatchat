@@ -271,9 +271,17 @@ export function apply(ctx, integration = {}) {
       if (!stopped) timer = setTimeout(loop, document.hidden ? 10000 : 1500)
     }
     const wake = () => { if (!document.hidden) void loop() }
+    const remote = ctx.get('remote')
+    const modelUpdates = ['settings/document-updated', 'llm/adapters-updated', 'credentials/reference-updated', 'credentials/record-updated']
+      .map(event => remote?.$on?.(event, () => { void pull().catch(quietly('refresh models')) }))
     document.addEventListener('visibilitychange', wake)
     void loop()
-    return () => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake) }
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', wake)
+      for (const dispose of modelUpdates) dispose?.()
+    }
   }, 'seal-dot: roster poll')
 
   // Plugin updates: every window that opens asks the host once (the host keeps its

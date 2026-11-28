@@ -20,12 +20,18 @@ export function startModel(roster) {
   return (usable.find(model => model.ref === roster.prefs?.defaultBotModel) ?? usable.find(model => model.ref === roster.defaultModel) ?? usable[0])?.ref ?? ''
 }
 
+export function teamModel(roster) {
+  const ref = roster.prefs?.defaultBotModel
+  return modelsFor(roster.models).some(model => model.ref === ref && !model.needsKey) ? ref : ''
+}
+
 // A chosen model is always sent: the host fixes it on the Bot at creation.
 export function createPayload({ name, look, image, model, effort, brief, instructions, ownLook = false, sectionId }) {
   // An abot with no character of its own starts with its engine's badge.
   const badge = !image && !ownLook && isLocalRoute(model) ? agentAvatar(String(model).split('/')[0]) : undefined
   const payload = { name, color: look.color, avatar: image ? { shape: look.shape, image } : badge !== undefined ? { shape: look.shape, image: badge.image } : { shape: look.shape } }
   if (model) payload.model = model
+  else if (model === null) payload.model = null
   if (effort !== undefined) payload.effort = effort
   if (brief) payload.brief = brief
   if (instructions?.trim()) payload.instructions = instructions.trim()

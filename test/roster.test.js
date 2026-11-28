@@ -145,7 +145,8 @@ test('other Bots start on the default model and greet at once', async (t) => {
   const writer = (await call('create-bot', { name: 'Writer' })).value
   await until(() => sent.length > 0)
   await settle()
-  assert.equal(writer.model, 'deepseek/deepseek-v4-flash')
+  assert.equal(writer.model, undefined)
+  assert.equal((await botIn(call, writer.id)).effectiveModel, 'deepseek/deepseek-v4-flash')
   assert.deepEqual(sent.map(entry => entry.sessionId), [writer.id])
 })
 
@@ -276,8 +277,8 @@ test('a new Bot inherits the profile default thinking level', async (t) => {
   t.after(stop)
   const writer = (await call('create-bot', { name: 'Writer' })).value
   await settle()
-  assert.equal(writer.model, 'deepseek/deepseek-v4-flash')
-  assert.equal(writer.effort, 'high')
+  assert.equal(writer.model, undefined)
+  assert.equal(writer.effort, undefined)
   assert.equal(selected.at(-1).reasoningEffort, 'high')
 
   // An explicit level still wins, and a level the model does not serve is dropped.
@@ -567,7 +568,9 @@ test('a model whose provider has no key is never given to a new Bot', async (t) 
 
   assert.equal((await call('provider-key', { provider: 'deepseek', value: 'sk-test-ok' })).ok, true)
   assert.equal((await call('state', {})).value.defaultModel, 'deepseek/deepseek-v4-flash')
-  assert.equal((await call('create-bot', { name: 'Critic' })).value.model, 'deepseek/deepseek-v4-flash')
+  const critic = (await call('create-bot', { name: 'Critic' })).value
+  assert.equal(critic.model, undefined)
+  assert.equal((await botIn(call, critic.id)).effectiveModel, 'deepseek/deepseek-v4-flash')
 })
 
 test('a message the user writes before the first Main Bot has a model is answered once it has one', async (t) => {
@@ -581,16 +584,12 @@ test('a message the user writes before the first Main Bot has a model is answere
   assert.equal(main.waiting, true)
   assert.equal(main.blocked.code, 'MISSING_CREDENTIAL')
 
-  // The key lifts the block; the greeting still waits for a model.
+  // The key makes the global default usable, so the greeting can answer.
   await call('provider-key', { provider: 'deepseek', value: 'sk-test-ok' })
-  await settle()
+  await until(() => sent.length > 0)
   main = await botIn(call, chief)
   assert.equal(main.blocked, undefined)
-  assert.equal(main.waiting, true)
-  assert.equal(sent.length, 0)
-
-  await call('update-bot', { id: chief, model: 'deepseek/deepseek-v4-flash' })
-  await until(() => sent.length > 0)
+  assert.equal(main.effectiveModel, 'deepseek/deepseek-v4-flash')
   assert.equal(sent.length, 1)
   assert.equal(sent[0].message.source.role, 'kickoff')
   assert.equal(sent[0].message.content[0].text, [
@@ -1378,10 +1377,12 @@ test('a model-less create-bot starts the Bot on the saved team default model', a
   // A saved pick the catalog no longer serves falls back to the DSH default…
   rt.state.prefs.defaultBotModel = 'gone/model'
   const stale = (await call('create-bot', { name: 'Stale' })).value
-  assert.equal(stale.model, 'deepseek/deepseek-v4-flash')
+  assert.equal(stale.model, undefined)
+  assert.equal((await botIn(call, stale.id)).effectiveModel, 'deepseek/deepseek-v4-flash')
 
   // …and so does a create once the pick is cleared.
   await call('set-prefs', { defaultBotModel: null })
   const plain = (await call('create-bot', { name: 'Plain' })).value
-  assert.equal(plain.model, 'deepseek/deepseek-v4-flash')
+  assert.equal(plain.model, undefined)
+  assert.equal((await botIn(call, plain.id)).effectiveModel, 'deepseek/deepseek-v4-flash')
 })

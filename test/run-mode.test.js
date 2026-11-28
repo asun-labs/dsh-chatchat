@@ -408,7 +408,8 @@ test('a fallback never crosses the line, in either direction', async (t) => {
   await env.call('set-prefs', { defaultBotModel: 'ds/pro' })
   assert.equal(await rt.defaultBotModel(), 'ds/pro')
   env.rt.state.prefs.defaultBotModel = CLI
-  assert.equal(await rt.defaultBotModel(), DS)
+  assert.equal(await rt.defaultBotModel(), undefined)
+  assert.equal(await rt.desiredModel({}), DS)
 })
 
 test('a CLI cannot become the team default model', async (t) => {
@@ -436,7 +437,8 @@ test('a Bot created by a Bot on a CLI does not take that CLI', async (t) => {
   const env = await start(t, { saved: { ...team(), bots: { ...team().bots, a: { ...team().bots.a, model: CLI, appliedModel: CLI } } } })
   await env.tool('create_bot', { name: 'Fresh', role: 'New', instructions: 'Help.' }, 'a')
   const fresh = Object.values(env.state().bots).find(bot => bot.name === 'Fresh')
-  assert.equal(fresh.model, DS)
+  assert.equal(fresh.model, undefined)
+  assert.equal(await env.rt.desiredModel(fresh), DS)
 })
 
 test('a short name does not reach a CLI, a full ref does', async (t) => {

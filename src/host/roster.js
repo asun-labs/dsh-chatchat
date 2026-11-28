@@ -177,9 +177,7 @@ export function install(rt) {
     return created.id
   }
 
-  // `pickModel` leaves the model to the user: the chat opens on a model card, and the
-  // greeting waits until a model is chosen. So does a Bot made when no model it can
-  // run on is served.
+  // The first Main Bot skips the team creation preference and follows the profile.
   async function createBot(options) {
     const cleanName = String(options.name ?? '').trim().slice(0, 40)
     const problem = nameProblem(cleanName)
@@ -190,16 +188,16 @@ export function install(rt) {
 
   async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, copyOf, pickModel = false, section, sectionId, template, brandDefaults }) {
     const cleanAvatarValue = cleanAvatar(avatar)
-    // The model is fixed at creation, so a later change of the DSH default leaves it alone.
-    const modelRef = model ? await rt.resolveModel(model) : pickModel ? undefined : await rt.defaultBotModel()
+    const modelRef = model ? await rt.resolveModel(model) : pickModel || model === null ? undefined : await rt.defaultBotModel()
+    const effortRef = modelRef ?? (effort ? await rt.desiredModel({}) : undefined)
     // A thinking level needs a model to resolve against; with none it would be dropped
     // silently, so the create fails before a Session is made.
-    if (effort && modelRef === undefined) throw new Error('Pick a model before choosing a thinking level')
+    if (effort && effortRef === undefined) throw new Error('Pick a model before choosing a thinking level')
     // An explicit level wins; an explicit Default (null) picks the model's own
     // level; an untouched pick inherits the profile default's level.
-    const effortId = modelRef === undefined ? undefined
+    const effortId = effortRef === undefined ? undefined
       : effort === null || effort === '' ? undefined
-      : (await rt.resolveEffort(modelRef, effort)) ?? await rt.defaultEffort(modelRef)
+      : (await rt.resolveEffort(effortRef, effort)) ?? await rt.defaultEffort(effortRef)
     const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
     const clash = dir === undefined ? undefined : await rt.privateClash(dir)
     if (clash) throw new Error(`${dir} is in or around the folder of ${clash.name}, a private Bot, so ${cleanName} cannot work there`)
@@ -247,7 +245,7 @@ export function install(rt) {
       // The Bot is saved by now; a failure here must not archive it in the catch below.
       const scopeTools = () => template ? rt.resolveAgent(id) : rt.resolveAgent(id)
         .catch(error => rt.warn('seal-dot: scoped tools for %s not applied: %s', cleanName, error))
-      if (modelRef === undefined) {
+      if (modelRef === undefined && (main || await rt.desiredModel(bot) === undefined)) {
         bot.kickoff = greeting
         await rt.save()
         // The Session was resolved before the Bot existed, so its scoped tools land now.
@@ -290,7 +288,7 @@ export function install(rt) {
   const releasing = new Set()
   async function releaseKickoff(bot) {
     const greeting = bot.kickoff
-    if (greeting === undefined || !bot.model) return false
+    if (greeting === undefined || (!bot.model && await rt.desiredModel(bot) === undefined)) return false
     delete bot.kickoff
     releasing.add(bot.id)
     await rt.save().catch((error) => { releasing.delete(bot.id); throw error })
@@ -324,7 +322,7 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     const greeting = bot?.kickoff
     if (greeting === undefined || greeting.afterUser) return
-    if (greeting.main && (bot.blocked !== undefined || !rt.isUsable(bot.model))) greeting.afterUser = true
+    if (greeting.main && (bot.blocked !== undefined || !rt.isUsable(rt.effectiveModel(bot)))) greeting.afterUser = true
     else delete bot.kickoff
     void rt.save().catch(() => {})
   }
@@ -389,20 +387,18 @@ export function install(rt) {
       : patch.model === null || patch.model === '' ? null
       : await rt.resolveModel(patch.model)
     // What a Bot runs on changes only from its settings, after the user confirmed: every
-    // conversation of the Bot starts a new part for it. A Bot without a model runs on the
-    // one it last ran on, and one that never ran runs on DSH ChatChat's models.
+    // conversation of the Bot starts a new part for it. Clearing its pin resumes
+    // following the profile default.
     const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOfBot(bot) ?? 'model'
     if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
     const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
     if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
     if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
-    // A new level resolves against the model the Bot will run on: the new one, the
-    // model it keeps, or — the model cleared — the one it last ran on.
-    const effortRef = modelRef === undefined ? bot.model ?? bot.appliedModel : modelRef ?? bot.appliedModel
     let effortId
     if (patch.effort !== undefined) {
       if (patch.effort === null || patch.effort === '') effortId = null
       else {
+        const effortRef = modelRef === undefined ? await rt.desiredModel(bot) : modelRef ?? await rt.desiredModel({})
         if (effortRef === undefined) throw new Error('Pick a model before choosing a thinking level')
         effortId = await rt.resolveEffort(effortRef, patch.effort)
       }
@@ -960,7 +956,7 @@ export function install(rt) {
       updateRole: (id, role) => updateBot(id, { role }),
     }).catch(error => rt.warn('seal-bot: could not migrate the old display name: %s', error))
     await brandMigration
-    void rt.syncModels()
+    void rt.restorePinnedModels()
     if (state.mainBotIds.some(id => rt.botOf(id))) return
     // Only the team's first Main Bot is stored as the DeepSeek whale; other Bots get a
     // look from their id, and a Bot made Main Bot later keeps its own.

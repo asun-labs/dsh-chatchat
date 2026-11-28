@@ -35,7 +35,7 @@ const sandbox = {
   },
 }
 runInNewContext(bundle.outputFiles[0].text, sandbox)
-const { groupModels, ModelChoiceDock, ModelKeyCard, effortRows, effortStops, EffortBar, stepMenuFocus, ModelRows, ModelGroupList, groupOpen, toggledGroup, manualFor } = module.exports
+const { groupModels, modelOf, ModelChoiceDock, ModelKeyCard, effortRows, effortStops, EffortBar, stepMenuFocus, ModelRows, ModelGroupList, groupOpen, toggledGroup, manualFor } = module.exports
 
 function nodes(tree, match) {
   if (!tree || typeof tree !== 'object') return []
@@ -62,6 +62,14 @@ const models = [
   { ref: 'local/flash', provider: 'local', providerName: 'Ollama', name: 'DeepSeek Flash' },
   { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'DeepSeek Pro' },
 ]
+
+test('settings discard the deleted name and provider when the host resolves a default or no model', () => {
+  const bot = { model: 'deleted/previous', appliedModel: 'deleted/previous' }
+  const roster = { models }
+  assert.equal(modelOf({ ...bot, effectiveModel: 'official/pro' }, roster).name, 'DeepSeek Pro')
+  assert.equal(modelOf({ ...bot, effectiveModel: 'official/pro' }, roster).provider, 'DeepSeek')
+  assert.equal(modelOf({ ...bot, effectiveModel: null }, { models: [] }), undefined)
+})
 
 test('the first model choice shows provider groups and keeps each model route', () => {
   const { tree, picked } = dock(models)

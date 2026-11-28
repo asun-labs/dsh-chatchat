@@ -1,9 +1,8 @@
 // Modified by DSH ChatChat contributors. See MODIFICATIONS.md.
 // Modifications Copyright (c) 2026 DSH ChatChat contributors.
 
-// Models. Every Bot runs on one model of its own, fixed when it is created and changed
-// only in its settings or by a Main Bot. The team's first Main Bot has none until the
-// user picks one in its chat. The Session keeps the selection durably.
+// Models. A Bot can pin a route or follow the profile default. The Session keeps
+// its selection durably, so following the default also updates resumed Sessions.
 import { normalize, splitRef } from './text.js'
 
 const CATALOG_TTL_MS = 10_000
@@ -14,8 +13,8 @@ const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 export function install(rt) {
   const { ctx, state } = rt
 
-  let modelsSynced = null
   let catalogCache = { at: 0, value: [] }
+  let catalogRevision = 0
   // Routes DSH serves that cannot answer a request at all — a hosted loop engine
   // publishes one so its Sessions can be prompted. Once one refuses with
   // HOSTED_ENGINE_ROUTE it is remembered with the models its provider served then,
@@ -38,24 +37,33 @@ export function install(rt) {
   // A model's thinking levels, resolved once and kept for a short while: they change
   // only with the provider, which also drops the catalog cache.
   const reasoningCache = new Map()
-  const dropCatalog = () => { catalogCache = { at: 0, value: [] } }
+  const dropCatalog = () => {
+    catalogRevision += 1
+    catalogCache.at = 0
+  }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
   // key removed or a sign-out is not. A provider that registers or changes fixes
   // nothing by itself: providers register late at every start.
-  ctx.on?.('llm/adapters-updated', () => { dropCatalog(); reasoningCache.clear(); return forgetChangedRefusals() })
+  ctx.on?.('llm/adapters-updated', async () => {
+    dropCatalog()
+    reasoningCache.clear()
+    await forgetChangedRefusals()
+    await syncModels()
+  })
   ctx.on?.('credentials/reference-updated', async (ref) => {
     dropCatalog()
     if (await inPlace(credentials => credentials.describe(ref))) rt.unblockBots?.({ ref })
+    await syncModels()
   })
   // A sign-in writes the account's record. A sign-out removes it, and so does a token
   // the provider refused, while the turn that failed on it still runs. Other plugins'
   // records (an OAuth token refresh) say nothing about the account.
   ctx.on?.('credentials/record-updated', async (key) => {
     dropCatalog()
-    if (String(key) !== ACCOUNT_RECORD) return
-    if (await inPlace(credentials => credentials.describeRecord(key))) rt.unblockBots?.({ signedIn: true })
+    if (String(key) === ACCOUNT_RECORD && await inPlace(credentials => credentials.describeRecord(key))) rt.unblockBots?.({ signedIn: true })
+    await syncModels()
   })
-  ctx.on?.('settings/document-updated', dropCatalog)
+  ctx.on?.('settings/document-updated', () => { dropCatalog(); return syncModels() })
 
   // Whether a credential is there after a change. One that cannot be read counts as
   // there, so a fix is not missed.
@@ -84,7 +92,8 @@ export function install(rt) {
   // that is about to be used asks for a `fresh` one. Entries for models a Bot uses
   // also carry their `reasoning`, so the picker can offer thinking levels.
   async function catalog({ fresh = false } = {}) {
-    if (!fresh && Date.now() - catalogCache.at < CATALOG_TTL_MS && catalogCache.value.length > 0) return answerable(catalogCache.value)
+    if (!fresh && Date.now() - catalogCache.at < CATALOG_TTL_MS) return answerable(catalogCache.value)
+    const revision = catalogRevision
     const entries = []
     for (const provider of ctx.llm.listProviders()) {
       let models = []
@@ -108,10 +117,12 @@ export function install(rt) {
     // a provider listed with its key again lifts what its missing key blocked.
     rt.unblockBots?.({ keyed: new Set(entries.filter(entry => !entry.needsKey).map(entry => entry.provider)) })
     const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
+    used.add(pickDefault(entries))
     await Promise.all(entries.filter(entry => used.has(entry.ref)).map(async (entry) => {
       const reasoning = await reasoningOf(entry.ref)
       if (reasoning !== undefined) entry.reasoning = reasoning
     }))
+    if (revision !== catalogRevision) return catalog()
     catalogCache = { at: Date.now(), value: entries }
     return answerable(entries)
   }
@@ -141,13 +152,12 @@ export function install(rt) {
   }
   const defaultModel = async () => pickDefault(await catalog())
 
-  // The model a create that names none starts on: the team's pick while the catalog
-  // still serves it, else the DSH default. A create fixes the ref then, so a later
-  // change of either default leaves the Bot alone.
+  // A team model preference is an explicit choice for new Bots. Otherwise they
+  // follow the profile default without storing a pin.
   const defaultBotModel = async () => {
     const entries = await catalog()
     const preferred = state.prefs.defaultBotModel
-    return !isLocal(preferred) && entries.some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
+    return usableOf(entries).some(entry => entry.ref === preferred) ? preferred : undefined
   }
 
   // A local agent's model, by its full ref only, so a short name never moves a Bot onto
@@ -176,26 +186,30 @@ export function install(rt) {
       : `Model ${wanted} is not available. Available models: ${known}`)
   }
 
-  // A Bot with no model yet waits for the user to pick one and changes nothing. A
-  // model that is no longer served falls back to the last one it ran on, then the
-  // default; a fallback is never one that needs a key, nor a local agent. A local
-  // agent that is gone stays the Bot's: its turn fails with the repair card.
+  // A deleted pin has the same effective route as an unpinned Bot. Local agents
+  // keep their own route so the local-agent repair card can help restore them.
+  function effectiveModel(bot, entries = catalogCache.value) {
+    if (isLocal(bot.model) || answerable(entries).some(entry => entry.ref === bot.model)) return bot.model
+    return pickDefault(entries)
+  }
+
   async function desiredModel(bot) {
-    if (!bot.model) return undefined
-    if (isLocal(bot.model)) return bot.model
-    const entries = await catalog()
-    if (entries.some(entry => entry.ref === bot.model)) return bot.model
-    return usableOf(entries).some(entry => entry.ref === bot.appliedModel) ? bot.appliedModel : pickDefault(entries)
+    return effectiveModel(bot, await catalog())
   }
 
   // The thinking level a Bot asked for, when the model it runs on serves it; else the
   // model's own default applies. A level the model does not have is ignored, never
   // sent: an explicit effort a provider does not know is a hard refusal there.
   async function desiredEffort(bot, ref) {
-    if (bot.effort === undefined || ref === undefined) return undefined
+    if (ref === undefined) return undefined
+    const effort = effortFor(bot, ref)
+    if (effort === undefined) return undefined
     const reasoning = await reasoningOf(ref)
-    return reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
+    return reasoning?.efforts?.some(item => item.id === effort) ? effort : undefined
   }
+
+  const effortFor = (bot, ref) => bot.effort ?? (ref !== bot.model && ref === defaultRef()
+    ? ctx.get?.('agentDefaultModel')?.currentSelection?.()?.reasoningEffort : undefined)
 
   // A thinking level id, or a name only one level of the model has, like resolveModel.
   async function resolveEffort(ref, text) {
@@ -229,6 +243,15 @@ export function install(rt) {
   const sessionSelections = new Map()
   function selectSessionModel(sessionId, { provider, model, reasoningEffort }) {
     const run = selecting.then(async () => {
+      const route = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+      const live = ctx.get?.('agents')?.get?.(sessionId)
+      const resolved = live ?? await ctx.sessionController.resolveAgent?.(sessionId)
+      const agent = resolved?.agent ?? resolved
+      if (agent?.model?.select) {
+        agent.model.select(route)
+        sessionSelections.set(sessionId, route)
+        return { selected: route }
+      }
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
       const result = await ctx.sessionController.selectModel({
@@ -276,10 +299,8 @@ export function install(rt) {
   async function waitForModel(bot, ms = ROUTE_WAIT_MS) {
     const deadline = Date.now() + ms
     for (;;) {
-      if (!bot.model) return undefined
-      catalogCache = { at: 0, value: [] }
-      const served = new Set((await catalog()).map(entry => entry.ref))
-      if (served.has(bot.model) || Date.now() >= deadline) return desiredModel(bot)
+      const entries = await catalog({ fresh: true })
+      if (!bot.model || entries.some(entry => entry.ref === bot.model) || Date.now() >= deadline) return effectiveModel(bot, entries)
       await new Promise((resolve) => {
         const timer = setTimeout(done, Math.min(2000, deadline - Date.now()))
         const off = ctx.on?.('llm/adapters-updated', done)
@@ -288,19 +309,59 @@ export function install(rt) {
     }
   }
 
-  // Sequential, and again whenever the answerable models change (a refused route is
-  // not one of them): a provider that registers late still gets its Bots' models selected.
-  let syncedKey
-  const syncModels = () => {
-    const key = answerable(catalogCache.value).map(entry => entry.ref).join(',')
-    if (key !== syncedKey) { syncedKey = key; modelsSynced = modelsSynced?.then(syncAll, syncAll) ?? syncAll() }
-    return modelsSynced
+  // Select directly on the agent to leave the profile default alone.
+  function syncAgent(agent) {
+    const bot = rt.botOf?.(rt.selfOf?.(agent.id))
+    if (!bot || rt.readOnly?.() !== undefined) return
+    const ref = effectiveModel(bot)
+    if (ref === undefined || isLocal(ref)) return
+    const reasoning = reasoningCache.get(ref)?.value
+    const effort = effortFor(bot, ref)
+    const route = { ...splitRef(ref) }
+    if (reasoning?.efforts.some(item => item.id === effort)) route.reasoningEffort = effort
+    const selected = agent.model?.current()
+    if (!selected || !sameSelection(selected, route)) agent.model?.select(route)
   }
-  async function syncAll() {
-    for (const bot of Object.values(state.bots)) {
+
+  async function syncModels() {
+    await catalog()
+    for (const agent of ctx.get?.('agents')?.list?.() ?? []) syncAgent(agent)
+  }
+
+  // Older group sessions may still need their pinned member's thinking level
+  // recorded even while the session is cold.
+  let restoredPins
+  async function restorePinnedModels() {
+    await syncModels()
+    const pinned = Object.values(state.bots).filter(bot => bot.model && effectiveModel(bot) === bot.model)
+    const key = JSON.stringify(pinned.map(bot => [bot.id, bot.model, bot.effort]))
+    if (key === restoredPins) return
+    restoredPins = key
+    for (const bot of pinned) {
       await applyModel(bot).catch(error => rt.warn('seal-dot: model for %s not applied: %s', bot.name, error))
     }
   }
+
+  ctx.on?.('agent/created', async ({ agent }) => {
+    if (rt.selfOf?.(agent.id) === undefined) return
+    await catalog()
+    syncAgent(agent)
+  })
+  // The native driver emits this after the inbox append returns and before it
+  // captures the model. A session/event callback cannot append a selection.
+  ctx.on?.('agent/inbox/claimed', ({ agent }) => { syncAgent(agent) })
+  ctx.on?.('agent/pre-step', async ({ agent, modelSelection }, next) => {
+    const bot = rt.botOf?.(rt.selfOf?.(agent.id))
+    if (!bot || rt.readOnly?.() !== undefined || isLocal(bot.model)) return next()
+    const ref = await desiredModel(bot)
+    if (ref === undefined) throw new Error('No model is configured for this Bot. Add a model in Models and providers.')
+    const selected = `${modelSelection.provider}/${modelSelection.model}`
+    if (selected !== ref) {
+      syncAgent(agent)
+      throw new Error('The Bot model changed. Send the message again to use the current model.')
+    }
+    return next()
+  })
 
   // A route that refused a request for not being a model endpoint: it stays out of
   // the catalog from now on, the Bots pinned to it move to what they would be given
@@ -327,7 +388,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
-    defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    selectSessionModel, applyModel, waitForModel, syncModels, routeRefused, dropCatalog,
+    defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, effectiveModel, reasoningOf, resolveEffort, desiredEffort,
+    selectSessionModel, applyModel, waitForModel, syncModels, restorePinnedModels, routeRefused, dropCatalog,
   })
 }
