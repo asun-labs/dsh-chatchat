@@ -456,8 +456,14 @@ export function apply(ctx, integration = {}) {
   // including a cold start, where no setSurface call ever fires.
   const homeToMainBot = () => {
     const snapshot = roster.getSnapshot()
-    if (!snapshot.ready || !snapshot.mainBotId) return
-    if (embeddedView.getSnapshot().sessionId === null) actions.openSession(snapshot.mainBotId)
+    if (surface.getSnapshot().mode !== 'bot' || !snapshot.ready || !snapshot.mainBotId) return
+    if (embeddedView.getSnapshot().sessionId !== null) return
+    const target = partFor(snapshot.mainBotId)
+    // The embedded view waits for the Session itself. A delayed native open
+    // could otherwise replace a host panel selected after leaving Bot mode.
+    expected = target
+    embeddedView.set({ sessionId: target })
+    if (!ctx.sessions.list.getSnapshot().byId?.[target]) void Promise.resolve(ctx.sessions.refresh?.()).catch(quietly('refresh sessions'))
   }
   const ensureBotHome = () => {
     if (roster.getSnapshot().ready) homeToMainBot()

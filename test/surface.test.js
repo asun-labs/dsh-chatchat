@@ -2,9 +2,41 @@
 // Modifications Copyright (c) 2026 DSH ChatChat contributors.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { createSource } from '../src/client/sources.js'
 import { freePriority, groupsFor, readMode, surfaceGroups, writeMode } from '../src/client/surface.js'
 import { STORAGE } from '../src/client/storage.js'
+
+test('a late roster can only initialize the embedded conversation while Bot mode is active', () => {
+  const source = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
+  const initialization = source.match(/const homeToMainBot = \(\) => \{[\s\S]+?(?=\n  const actions =)/)?.[0]
+  assert.ok(initialization)
+  const surface = createSource({ mode: 'bot' })
+  const roster = createSource({ ready: false })
+  const embeddedView = createSource({ sessionId: null })
+  let refreshes = 0
+  const ensure = runInNewContext(`${initialization}\nensureBotHome`, {
+    surface, roster, embeddedView,
+    expected: null,
+    partFor: id => `${id}-session`,
+    ctx: { sessions: { list: { getSnapshot: () => ({ byId: {} }) }, refresh: () => { refreshes++ } } },
+    quietly: () => error => { throw error },
+    actions: { openSession: () => assert.fail('automatic initialization reached native navigation') },
+  })
+  ensure()
+  surface.set({ mode: 'agent' })
+  roster.set({ ready: true, mainBotId: 'main' })
+  assert.equal(embeddedView.getSnapshot().sessionId, null)
+  assert.equal(refreshes, 0)
+  surface.set({ mode: 'bot' })
+  ensure()
+  assert.equal(embeddedView.getSnapshot().sessionId, 'main-session')
+  assert.equal(refreshes, 1)
+  ensure()
+  assert.equal(refreshes, 1)
+})
 
 test('Bot mode mounts both groups; Agent mode mounts neither', () => {
   assert.deepEqual(groupsFor({ mode: 'bot' }), { shell: true, conversation: true })
