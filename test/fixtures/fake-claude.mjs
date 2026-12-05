@@ -1,5 +1,6 @@
 // A fake Claude Code for tests: stream-json both ways. Prints the init system
 // line, then answers each user message with thinking + text + result events.
+import { appendFileSync } from 'node:fs'
 const sessionId = `claude-${Math.random().toString(36).slice(2)}`
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 
@@ -22,7 +23,9 @@ process.stdin.on('data', (chunk) => {
     }
     if (message.type !== 'user') continue
     const text = (message.message?.content ?? []).map(block => block.text ?? '').join('\n')
-    send({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: `thought about: ${text.slice(0, 40)}` }, { type: 'tool_use', name: 'Read' }, { type: 'text', text: `ok: ${text.slice(0, 60)}` }] } })
-    send({ type: 'result', subtype: 'success', session_id: sessionId, result: `ok: ${text.slice(0, 60)}`, usage: { input_tokens: 10, output_tokens: 5 } })
+    if (process.env.CHATCHAT_TEST_TRACE) appendFileSync(process.env.CHATCHAT_TEST_TRACE, JSON.stringify({ engine: 'claude', pid: process.pid, text, args: process.argv.slice(2), content: message.message?.content }) + '\n')
+    const result = process.env.CHATCHAT_TEST_RESULT ?? `ok: ${text.slice(0, 60)}`
+    send({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: `thought about: ${text.slice(0, 40)}` }, { type: 'tool_use', name: 'Read' }, { type: 'text', text: result }] } })
+    send({ type: 'result', subtype: 'success', session_id: sessionId, result, usage: { input_tokens: 10, output_tokens: 5 } })
   }
 })

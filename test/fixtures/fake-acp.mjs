@@ -42,6 +42,7 @@ async function mcpCall(server, name, args) {
 }
 
 async function runPrompt(session, prompt, requestId) {
+  if (process.env.CHATCHAT_TEST_TRACE) (await import('node:fs')).appendFileSync(process.env.CHATCHAT_TEST_TRACE, JSON.stringify({ engine: 'acp', prompt }) + '\n')
   const text = (prompt ?? []).map(block => block.text ?? '').join('\n')
   const sessionId = session.id
   const finish = (textOut) => {

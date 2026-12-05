@@ -6,6 +6,7 @@ import { Card, Row, InlineText, SwitchRow } from './bot-settings.js'
 import { Segmented } from './motion.js'
 import { FolderMenu } from './folder-menu.js'
 import { PermissionPicker } from './permission-picker.js'
+import { permissionsForEngine } from './agent-routes.js'
 import { t } from './i18n.js'
 
 export const ROOM_MODES = [
@@ -21,18 +22,26 @@ export function roomSubtitle(room, roster) {
   return [t('{count} members', { count: room.members.length }), admin ? t('Admin {name}', { name: admin.name }) : t('No admin')].join(' · ')
 }
 
-// One preset for every member in the group, or each member's own. Turning it on starts
-// from DSH's default preset.
-function GroupPermission({ room, catalog, update }) {
+// Restricted engines wait for an explicit supported pick instead of inheriting a default.
+function GroupPermission({ room, members, catalog, update }) {
+  const [choosing, setChoosing] = useState(false)
+  useEffect(() => setChoosing(false), [room.id, room.permission])
   if (!catalog?.options?.length) return null
+  const supported = members.reduce((choices, member) => permissionsForEngine(member.engine, choices), catalog)
+  const restricted = supported !== catalog
   const shared = room.permission !== undefined
   return h(Card, { title: t('Permissions') },
     h(SwitchRow, {
-      label: t('Same for every member'), hint: t("Replaces each member's own permissions in this group."), on: shared,
-      onChange: on => update({ permission: on ? catalog.defaultPreset ?? catalog.options[0].value : null }),
+      label: t('Same for every member'), hint: t("Replaces each member's own permissions in this group."), on: shared || choosing,
+      onChange: on => {
+        if (on && restricted) { setChoosing(true); return }
+        setChoosing(false)
+        if (on || shared) return update({ permission: on ? catalog.defaultPreset ?? catalog.options[0].value : null })
+      },
     }),
-    shared ? h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-gs-perm bt-veil' },
-      h(PermissionPicker, { catalog, saved: room.permission, onPick: permission => update({ permission }) })) : null)
+    shared || choosing ? h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack bt-gs-perm bt-veil' },
+      restricted ? h('span', { className: 'bt-set-hint' }, t('Pi requires Full access. Select it explicitly to share permissions in this group.')) : null,
+      h(PermissionPicker, { catalog: supported, saved: room.permission, onPick: permission => update({ permission }) })) : null)
 }
 
 // A group chat's settings as grouped cards: its name and notice, who answers, its
@@ -80,7 +89,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Folder'))),
         h(FolderMenu, { value: room.workDir, group: true, actions, run, onPick: workDir => update({ workDir }) }))),
-    h(GroupPermission, { room, catalog: roster.permissions, update }),
+    h(GroupPermission, { room, members, catalog: roster.permissions, update }),
     h(Card, { title: t('Members · {count}', { count: members.length }) },
       members.map((member) => {
         const leads = room.admin === member.id

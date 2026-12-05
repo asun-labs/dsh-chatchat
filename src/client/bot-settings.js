@@ -11,6 +11,7 @@ import { ModelMenu, modelOf } from './model-menu.js'
 import { RunModeCard } from './agent-cards.js'
 import { FolderMenu } from './folder-menu.js'
 import { PermissionPicker } from './permission-picker.js'
+import { permissionsForEngine } from './agent-routes.js'
 import { BotConnectorSettings } from './bot-connector-settings.js'
 import { BotSchedules } from './schedules.js'
 import { BotCapabilitiesCard } from './capability-settings.js'
@@ -221,7 +222,8 @@ export function BotSettingsForm({ bot, roster, actions, run, usage, embedded = f
         h(ModelMenu, { bot, roster, actions, run, inherited: true }))),
     roster.permissions?.options?.length ? h(Card, { title: t('Permissions') },
       h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
-        h(PermissionPicker, { catalog: roster.permissions, saved: bot.permission ?? roster.permissions.defaultPreset,
+        bot.engine === 'local-pi-cli' ? h('span', { className: 'bt-note' }, t('Pi requires Full access. Select it explicitly in this Bot’s permissions before chatting.')) : null,
+        h(PermissionPicker, { catalog: permissionsForEngine(bot.engine, roster.permissions), saved: bot.permission ?? roster.permissions.defaultPreset,
           repick: bot.permission === undefined, onPick: permission => save({ permission }) }))) : null,
     h(BotConnectorSettings, { bot, roster, actions, run, SwitchRow }),
     h(Card, { title: t('Working folder') },

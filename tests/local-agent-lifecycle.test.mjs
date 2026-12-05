@@ -15,8 +15,8 @@ const built = await build({
       export const refreshSearchDirs = () => discovery.refresh()
       export const findExecutable = name => name === 'codex' ? '/fixture/codex' : undefined
       export const cleanEnv = value => value
-      export const probeVersion = async () => ({ version: 'fixture' })
-      export const probeSignIn = async () => true
+      export const probeVersion = async (...args) => { discovery.probes.push(['version', args]); return { version: 'fixture' } }
+      export const probeSignIn = async (...args) => { discovery.probes.push(['sign-in', args]); return true }
       export const spawnAgent = () => { throw new Error('no CLI must be spawned') }
     ` }))
   } }],
@@ -31,8 +31,9 @@ function deferred() {
 async function fixture() {
   const discovery = deferred()
   const loaded = deferred()
+  const probes = []
   const module = { exports: {} }
-  runInNewContext(built.outputFiles[0].text, { module, exports: module.exports, require, discovery: { refresh: () => discovery.promise } })
+  runInNewContext(built.outputFiles[0].text, { module, exports: module.exports, require, discovery: { refresh: () => discovery.promise, probes } })
   const root = new Context()
   let ctx
   const events = [], warnings = []
@@ -50,8 +51,23 @@ async function fixture() {
     ctx = rt.ctx = inner
     module.exports.install(rt)
   } })
-  return { root, ctx, rt, discovery, loaded, events, warnings }
+  return { root, ctx, rt, discovery, loaded, events, warnings, probes }
 }
+
+test('CLI catalogue discovery owns both version and sign-in subprocess trees', async t => {
+  const f = await fixture()
+  t.after(() => f.root.fiber.dispose())
+  f.discovery.resolve()
+  f.loaded.resolve()
+  const view = await f.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(view.detected.length, 1)
+  assert.equal(view.detected[0].version, 'fixture')
+  assert.equal(view.detected[0].signedIn, true)
+  const version = f.probes.find(([kind]) => kind === 'version')
+  const signIn = f.probes.find(([kind]) => kind === 'sign-in')
+  assert.equal(version?.[1][3], true, 'version probes must own their complete CLI process tree')
+  assert.equal(signIn?.[1][2]?.owned, true, 'sign-in probes must own their complete CLI process tree')
+})
 
 test('deferred CLI discovery and state load cannot register adapters after actual Cordis disposal', async t => {
   const f = await fixture()

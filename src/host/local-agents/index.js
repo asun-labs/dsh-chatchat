@@ -9,19 +9,25 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { LlmError, requestImageHandleText, offloadedImageText } from '@deepseek-ai/dsh-llm'
 import { splitRef } from '../text.js'
 import { output } from '../tools.js'
-import { LocalAgentAdapter } from './adapter.js'
+import { LocalAgentAdapter, WorkerAgentAdapter } from './adapter.js'
+import { workerReceipt } from '../../core/runtime/adapter.js'
+import { recordWorkerRequest, workerReceipts, workerRequests } from './worker-receipts.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
+import { PiEngine } from './pi.js'
 import { ENGINES, customRoute, isLocalAgentRoute, validateCustom } from './engines.js'
 import { cleanEnv, findExecutable, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
+import { runtimeScope } from '../runtime-scope.js'
 
 const SIGN_IN = {
   'devin-cli': 'devin auth login',
   'claude-code': 'claude',
   'codex-cli': 'codex login',
+  'pi-cli': 'pi (then /login)',
   'opencode': 'opencode auth login',
   'cursor-cli': 'cursor-agent login',
   'gemini-cli': 'gemini',
@@ -33,12 +39,15 @@ const SIGN_IN = {
 
 const SIGNED_IN_TTL_MS = 60_000
 
-const spawnEngine = (kind, route, spec) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
+const spawnEngine = (kind, route, spec, sessionDir) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable })
-    : new ClaudeEngine(route, spec, { findExecutable }))
+    : kind === 'pi' ? new PiEngine(route, spec, { findExecutable, sessionDir })
+      : new ClaudeEngine(route, spec, { findExecutable }))
 
 export function install(rt) {
   const { ctx, state } = rt
+  const mode = rt.config?.localAgentRuntime ?? 'embedded'
+  if (!['embedded', 'worker'].includes(mode)) throw new LlmError('Unknown local agent runtime', 'INVALID_REQUEST')
   // state.localAgents is replaced by the state load after install; read it
   // each time instead of holding the pre-load object.
   const store = () => {
@@ -71,7 +80,7 @@ export function install(rt) {
     await Promise.all([...found.values()].map(async (entry) => {
       if (entry.version !== undefined) return
       const spec = ENGINES[entry.route]
-      const result = await probeVersion(entry.path, spec.version ?? ['--version'], cleanEnv(spec.env ?? {})).catch(() => undefined)
+      const result = await probeVersion(entry.path, spec.version ?? ['--version'], cleanEnv(spec.env ?? {}), true).catch(() => undefined)
       entry.version = result?.version
     }))
   }
@@ -79,7 +88,7 @@ export function install(rt) {
   async function probeSignIns() {
     await Promise.all([...found.values()].map(async (entry) => {
       if (entry.signedIn !== undefined && Date.now() - entry.signedInAt < SIGNED_IN_TTL_MS) return
-      entry.signedIn = await probeSignIn(entry.path, ENGINES[entry.route].signedIn)
+      entry.signedIn = await probeSignIn(entry.path, ENGINES[entry.route].signedIn, { owned: true })
       entry.signedInAt = Date.now()
     }))
   }
@@ -89,11 +98,39 @@ export function install(rt) {
     return { available: supported(), detected: detected(), custom: customView() }
   }
 
-  const adapter = new LocalAgentAdapter({
+  let requests
+  const Adapter = mode === 'worker' ? WorkerAgentAdapter : LocalAgentAdapter
+  const adapter = new Adapter({
     rt,
+    admit: async (sessionId, admission) => {
+      const agent = await rt.resolveAgent(sessionId)
+      const projection = await requests, previous = projection.stateOf(agent.session)
+      if (previous?.requestId === admission.requestId) return ctx.sessions.flush(agent.session)
+      if (previous) {
+        const known = await adapter.inspectRequest(sessionId, previous)
+        if (known && ['running', 'waiting-tools', 'completed'].includes(known.state) && !known.delivered) throw new LlmError('Reconnect or stop the previous worker invocation before submitting new input.', 'WORKER_PENDING')
+      }
+      recordWorkerRequest(agent.session, admission)
+      await ctx.sessions.flush(agent.session)
+    },
+    runtimeFor: () => runtimeScope(rt, 'cli-worker'),
+    cancelOnAbort: reason => reason?.kind !== 'disposed',
+    imageFor: async (block, signal) => {
+      const attachments = ctx.get?.('attachments') ?? ctx.reflect?.get?.('attachments')
+      if (!attachments) throw new LlmError('Image attachments are not available in this host.', 'UNSUPPORTED_CONTENT')
+      const ref = block.attachment
+      const path = attachments.imageHostPath?.(ref)
+      const access = path ? { readonlyPath: path } : undefined
+      if (block.offloaded) return [{ type: 'text', text: offloadedImageText(ref, access) }]
+      const image = await attachments.readImageRequest(ref, { width: ref.width, height: ref.height, maxBytes: ref.bytes }, signal)
+      return [
+        { type: 'text', text: requestImageHandleText(ref, image, access) },
+        { type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType },
+      ]
+    },
     customAgents,
     findExecutable,
-    spawnEngine,
+    spawnEngine: (kind, route, spec) => spawnEngine(kind, route, spec, join(rt.home, 'local-agents', 'pi')),
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
     record: sessionId => store().sessions[sessionId],
     saveRecord: (sessionId, record) => {
@@ -120,6 +157,45 @@ export function install(rt) {
       return (options.tools ?? []).filter(tool => names.has(tool.name))
     },
   })
+
+  if (mode === 'worker') {
+    const projections = ctx.get?.('sessionProjections')
+    if (typeof projections?.register !== 'function') throw new LlmError('Worker recovery requires native session projections', 'WORKER_HOST_CAPABILITY')
+    const receipts = projections.register(workerReceipts)
+    requests = projections.register(workerRequests)
+    void requests.catch(error => rt.warn?.('chatchat: worker request projection failed: %s', error))
+    void receipts.catch(error => rt.warn?.('chatchat: worker receipt projection failed: %s', error))
+    ctx.effect(() => async () => { await (await receipts).dispose(); await (await requests).dispose() }, 'chatchat: worker receipts')
+    rt.workerRequestForResume = async sessionId => {
+      if (!rt.isLocalAgentSession(sessionId)) return undefined
+      const agent = await rt.resolveAgent(sessionId)
+      const pending = (await requests).stateOf(agent.session)
+      if (pending) return pending
+      if ((await adapter.undeliveredForSession(sessionId)).some(run => ['running', 'waiting-tools', 'completed'].includes(run.state))) throw new LlmError('The previous worker invocation has no durable host admission. Inspect its result before continuing; it is not replayed automatically.', 'WORKER_LEGACY_RESUME_REQUIRED')
+      return undefined
+    }
+    const acknowledge = async (session, event) => {
+      const replay = event.data?.message?.source?.replayState
+      if (event.type !== 'assistant/message' || event.data?.interrupted || !workerReceipt(replay)) return
+      await ctx.sessions.flush(session)
+      await adapter.acknowledge(String(session.id), replay)
+    }
+    ctx.on('session/event', async (session, event) => {
+      try {
+        await acknowledge(session, event)
+        const reason = event.data?.reason
+        if (event.type === 'turn/end' && reason?.kind === 'aborted' && reason.reason?.kind !== 'disposed') await adapter.closeSession(String(session.id), 'the host turn was cancelled')
+      } catch (error) { rt.warn?.('chatchat: worker session confirmation failed: %s', error) }
+    })
+    ctx.on('agent/created', async ({ agent }) => {
+      try {
+        const saved = (await receipts).stateOf(agent.session)
+        if (!saved.length) return
+        await ctx.sessions.flush(agent.session)
+        for (const receipt of saved) await adapter.acknowledge(String(agent.id), { response: receipt })
+      } catch (error) { rt.warn?.('chatchat: worker receipt recovery failed: %s', error) }
+    })
+  }
 
   let registration
   const supported = () => typeof ctx.llm?.registerAdapter === 'function'

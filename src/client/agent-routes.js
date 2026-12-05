@@ -6,6 +6,7 @@
 // (agent-logos.js); the monogram is for agents without one.
 import { INKS } from './inks.js'
 import { AGENT_LOGOS } from './agent-logos.js'
+import { ENGINES } from '../core/local-agents/engines.js'
 
 // Local-agent routes carry this prefix ('local-codex-cli'); the maps below are
 // keyed by the CLI's own name. Custom agents ('local-acp-*') share the 'AC' mark.
@@ -18,6 +19,7 @@ export const AGENT_BADGES = {
   'devin-cli': ['DV', 'violet'],
   'claude-code': ['CC', 'tangerine'],
   'codex-cli': ['CX', 'green'],
+  'pi-cli': ['PI', 'violet'],
   'opencode': ['OC', 'blue'],
   'cursor-cli': ['CU', 'magenta'],
   'gemini-cli': ['GM', 'yellow'],
@@ -27,6 +29,10 @@ export const AGENT_BADGES = {
   'goose': ['GS', 'brown'],
 }
 const CUSTOM = ['AC', 'rose']
+
+export const permissionsForEngine = (engine, catalog) => ENGINES[engine]?.permissionPresets && catalog
+  ? { ...catalog, options: catalog.options.filter(option => ENGINES[engine].permissionPresets.includes(option.value)) }
+  : catalog
 
 export const logoOf = engine => (cliOf(engine) === undefined ? undefined : AGENT_LOGOS[cliOf(engine)])
 

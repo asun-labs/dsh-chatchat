@@ -55,7 +55,8 @@ async function elicitTurn(thread, turnId, text) {
   notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
 }
 
-function runTurn(thread, turnId, text, effort) {
+function runTurn(thread, turnId, text, effort, input) {
+  if (process.env.CHATCHAT_TEST_TRACE) appendFileSync(process.env.CHATCHAT_TEST_TRACE, JSON.stringify({ engine: 'codex', pid: process.pid, text, params: thread.params, input }) + '\n')
   if (/elicit \S+ \S+/.test(text)) return void elicitTurn(thread, turnId, text)
   // What the thread was opened with, for a test that checks the fields.
   if (text.includes('show-thread')) {
@@ -67,7 +68,7 @@ function runTurn(thread, turnId, text, effort) {
     notice('item/started', { threadId: thread.id, item: { id: 'i1', type: 'commandExecution', command: 'ls' } })
     notice('item/completed', { threadId: thread.id, item: { id: 'i1', type: 'commandExecution', exitCode: 0 } })
   }
-  notice('item/completed', { threadId: thread.id, item: { id: 'i2', type: 'agentMessage', text: `ok: ${text.slice(0, 60)} effort=${effort ?? 'none'}` } })
+  notice('item/completed', { threadId: thread.id, item: { id: 'i2', type: 'agentMessage', text: process.env.CHATCHAT_TEST_RESULT ?? `ok: ${text.slice(0, 60)} effort=${effort ?? 'none'}` } })
   notice('turn/completed', { threadId: thread.id, turn: { id: turnId, status: 'completed' } })
   if (exitAfterTurn) setTimeout(() => process.exit(0), 50)
 }
@@ -131,7 +132,7 @@ process.stdin.on('data', (chunk) => {
         const turnId = `turn-${++nextId}`
         reply(id, { turn: { id: turnId } })
         const text = (params.input ?? []).map(item => item.text ?? '').join('\n')
-        setImmediate(() => runTurn(thread ?? { id: params.threadId }, turnId, text, params.effort))
+        setImmediate(() => runTurn(thread ?? { id: params.threadId }, turnId, text, params.effort, params.input))
         break
       }
       case 'turn/interrupt': reply(id, {}); break
