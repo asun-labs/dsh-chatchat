@@ -666,6 +666,22 @@ test('a rejected prompt reason reaches the user cleaned of paths and tokens', as
   assert.ok(!log.includes('t0ken123'), log)
 })
 
+test('a reading host refuses native Bot and group prompt admission before reaching the session writer', async (t) => {
+  const { ctx, stop } = await start({ locked: true })
+  t.after(stop)
+  const entered = Object.assign(new Error('native session writer was reached'), { code: 'fixture/native-writer' })
+  ctx.__promptError = entered
+  for (const sessionId of ['a', 'b', 'gb', 'r1']) {
+    await assert.rejects(ctx.sessionController.prompt({ sessionId, content: [] }), error => {
+      assert.equal(error.code, 'bot/read-only')
+      assert.match(error.message, /another dsh/)
+      assert.notEqual(error, entered)
+      return true
+    })
+  }
+  await assert.rejects(ctx.sessionController.prompt({ sessionId: 'ordinary', content: [] }), error => error === entered, 'ordinary native sessions keep their existing admission')
+})
+
 // #710: the group's own Session only relays and has no fresh part to move to; it
 // follows the team workspace in place, so a moved and deleted workspace no longer
 // fails every round.
@@ -1306,4 +1322,15 @@ test('a group Session that cannot be opened still saves the folder', async (t) =
   assert.equal(env.state().rooms.r1.workDir, env.project)
   assert.equal(env.state().rooms.r1.id, 'r1')
   assert.equal((await env.call('state', {})).ok, true)
+})
+
+test('saved group call batches stay in team storage and out of the public room view', async (t) => {
+  const saved = structuredClone(TEAM)
+  saved.rooms.r1.callBatches = { version: 1, items: [{ key: 'pending-batch', by: 'b', pending: ['a'], done: [], worked: true, answered: false }] }
+  const env = await start({ team: saved })
+  t.after(env.stop)
+  const answer = await env.call('state', {})
+  assert.equal(answer.ok, true)
+  assert.equal(Object.hasOwn(answer.value.rooms.find(room => room.id === 'r1'), 'callBatches'), false)
+  assert.deepEqual(env.state().rooms.r1.callBatches, saved.rooms.r1.callBatches)
 })

@@ -450,8 +450,10 @@ test('a reading host takes over the team once the dsh that held it is gone', asy
   assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).prefs.marker, 'handed over')
 })
 
-test('an unusable state lock warns and keeps the team saving', async (t) => {
-  const { rt, home, statePath, warnings } = runtime(t)
+test('an unusable state lock keeps the team readable without persisting migrations or changes', async (t) => {
+  const saved = { version: 1, revision: 9, prefs: { marker: 'old team' }, unknownField: { retained: true } }
+  const { rt, home, statePath, warnings } = runtime(t, saved)
+  const before = fs.readFileSync(statePath, 'utf8')
   const lockPath = join(home, 'state.lock')
   const restore = patchSync('writeFileSync', originalWrite => (path, ...args) => {
     if (path === lockPath) throw Object.assign(new Error('synthetic lock failure'), { code: 'EACCES' })
@@ -459,16 +461,77 @@ test('an unusable state lock warns and keeps the team saving', async (t) => {
   })
   try {
     await rt.load()
-    assert.equal(rt.readOnly(), undefined)
+    assert.match(rt.readOnly(), /lock.*EACCES/)
     assert.equal(warnings.filter(([template]) => template.includes('cannot lock')).length, 1)
-    rt.state.prefs.marker = 'saved without a lock'
+    assert.equal(rt.state.prefs.marker, 'old team')
+    assert.equal(fs.readFileSync(statePath, 'utf8'), before)
+    rt.state.prefs.marker = 'not saved without a lock'
+    await assert.rejects(rt.save({ required: true }), /cannot save/)
     await rt.save()
     await rt.refresh()
-    assert.equal(rt.state.prefs.marker, 'saved without a lock')
-    assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).prefs.marker, 'saved without a lock')
+    assert.equal(rt.state.revision, 9)
+    assert.equal(fs.readFileSync(statePath, 'utf8'), before)
   } finally {
     restore()
   }
+})
+
+test('a failed lock reclaim stays read-only and follows the next writer until reloaded', async (t) => {
+  const { rt, home, statePath, dispose } = runtime(t, { version: 1, prefs: { marker: 'first owner' } })
+  await rt.load()
+  const lockPath = join(home, 'state.lock')
+  fs.rmSync(lockPath)
+  const restore = patchSync('writeFileSync', originalWrite => (path, ...args) => {
+    if (path === lockPath) throw Object.assign(new Error('synthetic lock failure'), { code: 'EROFS' })
+    return originalWrite(path, ...args)
+  })
+  try {
+    await rt.refresh()
+    assert.match(rt.readOnly(), /lock.*EROFS/)
+    const outside = JSON.stringify({ version: 1, revision: 91, prefs: { marker: 'new writer' }, unknown: { retained: true } })
+    fs.writeFileSync(statePath, outside)
+    await rt.refresh()
+    assert.equal(rt.state.prefs.marker, 'new writer')
+    await assert.rejects(rt.save({ required: true }), /cannot save/)
+    assert.equal(fs.readFileSync(statePath, 'utf8'), outside)
+  } finally { restore() }
+  await rt.refresh()
+  assert.match(rt.readOnly(), /lock.*EROFS/, 'a permission repair alone cannot promote cached state into writer state')
+  await dispose()
+})
+
+test('a lock failure during queued saves cannot bypass their final ownership check', async (t) => {
+  const { rt, home, statePath } = runtime(t)
+  await rt.load()
+  await rt.save()
+  const before = fs.readFileSync(statePath, 'utf8')
+  let entered, release
+  const atMkdir = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  let paused = false
+  const restoreMkdir = patch('mkdir', original => async (path, ...args) => {
+    if (path === home && !paused) { paused = true; entered(); await gate }
+    return original(path, ...args)
+  })
+  let restoreLock = () => {}
+  try {
+    rt.state.prefs.marker = 'unowned change'
+    const active = rt.save({ required: true })
+    await atMkdir
+    const queued = rt.save({ required: true })
+    fs.rmSync(join(home, 'state.lock'))
+    restoreLock = patchSync('writeFileSync', original => (path, ...args) => {
+      if (path === join(home, 'state.lock')) throw Object.assign(new Error('synthetic lock failure'), { code: 'EACCES' })
+      return original(path, ...args)
+    })
+    await rt.refresh()
+    assert.match(rt.readOnly(), /lock.*EACCES/)
+    release()
+    await assert.rejects(active, { code: 'ELOCKLOST' })
+    await assert.rejects(queued, /cannot save/)
+    assert.equal(fs.readFileSync(statePath, 'utf8'), before)
+    assert.equal(fs.existsSync(`${statePath}.${process.pid}.tmp`), false)
+  } finally { release(); restoreLock(); restoreMkdir() }
 })
 
 test('a queued save rejects after another host takes the lock', async (t) => {

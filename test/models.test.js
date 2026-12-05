@@ -7,6 +7,18 @@ const PROVIDERS = {
   ollama: [{ id: 'kimi-k3' }, { id: 'deepseek-v4-pro' }],
 }
 
+test('an adapter removal during native scope teardown does not look up inactive services', async () => {
+  const listeners = new Map(), fiber = { uid: 1, state: 2 }
+  let lookups = 0
+  const ctx = { fiber, on(name, fn) { listeners.set(name, fn) }, get: () => undefined }
+  Object.defineProperty(ctx, 'llm', { get() { lookups++; assert.equal(fiber.state, 2, 'inactive native llm was accessed'); return { listProviders: () => [] } } })
+  const rt = { ctx, state: { bots: {} } }
+  install(rt)
+  fiber.state = 5
+  await listeners.get('llm/adapters-updated')()
+  assert.equal(lookups, 0)
+})
+
 function runtime(defaultSelection) {
   const ctx = {
     llm: {

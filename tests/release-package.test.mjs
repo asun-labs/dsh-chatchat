@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { composeEntries, loadProfileDirectory, readProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { Context } from '@deepseek-ai/cordis'
 import { PluginManager } from '@deepseek-ai/dsh-plugin-manager'
@@ -41,6 +42,23 @@ test('precompiled tarball loads through native DSH bundle selection without comp
     assert.match(readFileSync(join(installed, 'MODIFICATIONS.md'), 'utf8'), /Modifications Copyright \(c\) 2026 DSH ChatChat contributors/)
     assert.match(readFileSync(join(installed, 'NOTICE'), 'utf8'), /Copyright 2026 Fei2411 and the DS Bot contributors/)
     assert.equal(existsSync(join(installed, 'README.en.md')), true)
+    const desktop = join(installed, 'integrations/dsh-desktop-next')
+    const desktopPin = JSON.parse(readFileSync(join(desktop, 'manifest.json'), 'utf8'))
+    assert.equal(desktopPin.commit, '1224167a8b480cbdd143197051a60bcb9039d7d8')
+    assert.equal(desktopPin.sha256, createHash('sha256').update(readFileSync(join(desktop, 'handover.patch'))).digest('hex'))
+    assert.match(readFileSync(join(desktop, 'LICENSE.desktop'), 'utf8'), /Copyright \(c\) 2026 Anywhere Labs/)
+    const corePin = JSON.parse(readFileSync(join(installed, 'chatchat.lock.json'), 'utf8'))
+    assert.equal(corePin.name, 'chatchat')
+    assert.equal(existsSync(join(installed, 'chatchat-core.lock.json')), false)
+    assert.equal(JSON.parse(readFileSync(join(installed, 'lib/core/package.json'), 'utf8')).name, 'chatchat')
+    assert.equal(corePin.sha256, JSON.parse(readFileSync(join(installed, 'lib/core/.artifact.json'), 'utf8')).sha256)
+    const core = await import(pathToFileURL(join(installed, 'src/core/index.js')).href)
+    const clientCore = await import(pathToFileURL(join(installed, 'src/core/client/index.js')).href)
+    assert.equal(typeof core.installStore, 'function')
+    const service = await import(pathToFileURL(join(installed, 'src/service/index.js')).href)
+    for (const key of ['startTeamService', 'backupTeamService', 'createDesktopServiceClient', 'startDesktopTeamService', 'connectDesktopTeamService', 'stopDesktopTeamService']) assert.equal(typeof service[key], 'function')
+    assert.equal(core.createSource, clientCore.createSource)
+    for (const file of ['LICENSE', 'NOTICE', 'source-origin.json', 'third-party/deep-view/LICENSE']) assert(existsSync(join(installed, 'lib/core', file)))
     const lock = JSON.parse(readFileSync(join(installed, 'npm-shrinkwrap.json'), 'utf8'))
     assert.equal(lock.packages[''].version, manifest.version)
     assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies)

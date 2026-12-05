@@ -9,6 +9,24 @@ import { createSource } from '../src/client/sources.js'
 import { freePriority, groupsFor, readMode, surfaceGroups, writeMode } from '../src/client/surface.js'
 import { STORAGE } from '../src/client/storage.js'
 
+test('the client updates writer status from live-only state polls and preserves it when omitted', async () => {
+  const source = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+  const implementation = source.match(/const pull = async \(\) => \{[\s\S]+?(?=\n\n  ctx.effect)/)?.[0]
+  assert.ok(implementation)
+  const roster = createSource({ revision: 4, modelsKey: 'models', ready: true, readOnly: 'other owner', bots: [], rooms: [] })
+  const replies = [{ readOnly: null }, { readOnly: 'new owner' }, {}]
+  const pull = runInNewContext(`let pulls=0, applied=0, liveKey; ${implementation}; pull`, {
+    roster, language: () => 'en', call: async () => ({ revision: 4, unchanged: true, ...replies.shift() }),
+  })
+  await pull()
+  assert.equal(roster.getSnapshot().readOnly, null)
+  await pull()
+  assert.equal(roster.getSnapshot().readOnly, 'new owner')
+  await pull()
+  assert.equal(roster.getSnapshot().readOnly, 'new owner')
+  assert.equal(roster.getSnapshot().revision, 4)
+})
+
 test('a late roster can only initialize the embedded conversation while Bot mode is active', () => {
   const source = readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
   const initialization = source.match(/const homeToMainBot = \(\) => \{[\s\S]+?(?=\n  const actions =)/)?.[0]

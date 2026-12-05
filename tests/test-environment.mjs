@@ -12,3 +12,9 @@ if (harness && !isAbsolute(harness)) throw new Error('DSH_HARNESS must be an abs
 const manifest = harness ? join(resolve(harness), 'package.json') : join(productRoot, 'package.json')
 if (!existsSync(manifest)) throw new Error(`DSH SDK installation package.json was not found: ${manifest}`)
 export const desktopRequire = createRequire(manifest)
+
+export const chromiumLaunchOptions = chromium => ({
+  headless: true,
+  ...(process.env.SEAL_TEST_CHROMIUM ? { executablePath: process.env.SEAL_TEST_CHROMIUM }
+    : existsSync(chromium.executablePath()) ? {} : { channel: 'chrome' }),
+})

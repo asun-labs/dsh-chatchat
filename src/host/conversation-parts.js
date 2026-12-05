@@ -1,3 +1,2 @@
-export function conversationParts(rt, id, partsOf) {
-  return rt.roomOf(id) ? partsOf(undefined, id) : partsOf(id)
-}
+// Historical Host entry; implementation is shared with the independent core.
+export * from '../core/conversation-parts.js'

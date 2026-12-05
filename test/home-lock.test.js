@@ -43,18 +43,17 @@ test('a lock whose same-host process has exited is taken over', (t) => {
   dead.release()
 })
 
-test('a same-host lock without a fresh heartbeat is taken over even while its pid lives', (t) => {
+test('a stale legacy heartbeat does not prove its still-live pid has exited', (t) => {
   const path = join(tempHome(t), 'state.lock')
   writeFileSync(path, JSON.stringify({ pid: 101, host: hostname(), token: 'old' }))
   const old = new Date(Date.now() - 120_000)
   utimesSync(path, old, old)
-  // A crashed holder's pid may be reused by an unrelated process; the stopped heartbeat,
-  // not the pid, says the holder is gone.
+  // A paused or reused PID cannot be distinguished from its heartbeat alone.
   const late = homeLock(path, { pid: 202, isAlive: () => true })
   t.after(() => late.release())
-  assert.equal(late.claim(), undefined)
-  assert.equal(late.owns(), true)
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, 202)
+  assert.equal(late.claim().token, 'old')
+  assert.equal(late.owns(), false)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, 101)
 })
 
 test('a fresh same-host lock stays live while its process is alive', (t) => {
@@ -66,15 +65,16 @@ test('a fresh same-host lock stays live while its process is alive', (t) => {
   assert.equal(late.owns(), false)
 })
 
-test('an old lock from another host is taken over', (t) => {
+test('an old foreign lock requires its owner to release it explicitly', (t) => {
   const path = join(tempHome(t), 'state.lock')
   writeFileSync(path, JSON.stringify({ pid: 101, host: 'elsewhere', token: 'far' }))
   const old = new Date(Date.now() - 120_000)
   utimesSync(path, old, old)
   const near = homeLock(path, { pid: 202, isAlive: () => false })
   t.after(() => near.release())
-  assert.equal(near.claim(), undefined)
-  assert.equal(near.owns(), true)
+  assert.equal(near.claim().token, 'far')
+  assert.equal(near.owns(), false)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'far')
 })
 
 test('a stale-lock recheck does not delete a new owner token', (t) => {
@@ -141,6 +141,20 @@ function start(t, home) {
   return call
 }
 
+test('service readiness reads ownership without bootstrapping a Bot or discovering models', async t => {
+  const home = tempHome(t)
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const call = start(t, home)
+  await rt.load()
+  const before = readFileSync(join(home, 'state.json'), 'utf8')
+  call.ctx.llm.listProviders = () => { throw new Error('Readiness must not discover native providers') }
+  const result = await call('runtime-status', {})
+  assert.equal(result.ok, true)
+  assert.equal(result.value.readOnly, null)
+  assert.equal(result.value.revision, JSON.parse(before).revision)
+  assert.equal(readFileSync(join(home, 'state.json'), 'utf8'), before)
+})
+
 test('while another dsh holds the team, the channel reads it, refuses changes, then takes over', async (t) => {
   const home = tempHome(t)
   writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
@@ -169,6 +183,26 @@ test('while another dsh holds the team, the channel reads it, refuses changes, t
   assert.equal(saved.revision, 9)
   assert.equal(JSON.parse(readFileSync(join(home, 'state.lock'), 'utf8')).pid, process.pid)
   assert.equal((await call('state', {})).value.readOnly, null)
+})
+
+test('team writer changes invalidate live polling without changing the saved revision', async (t) => {
+  const home = tempHome(t)
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const call = start(t, home)
+  const first = (await call('state', {})).value
+  const saved = readFileSync(join(home, 'state.json'), 'utf8')
+  writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-live-owner' }))
+  const locked = (await call('state', { since: first.revision, models: first.modelsKey, live: first.liveKey })).value
+  assert.equal(locked.unchanged, true)
+  assert.match(locked.readOnly, /another dsh/)
+  assert.notEqual(locked.liveKey, first.liveKey)
+  rmSync(join(home, 'state.lock'))
+  const unlocked = (await call('state', { since: locked.revision, models: first.modelsKey, live: locked.liveKey })).value
+  assert.equal(unlocked.unchanged, true)
+  assert.equal(unlocked.readOnly, null)
+  assert.notEqual(unlocked.liveKey, locked.liveKey)
+  assert.equal(unlocked.revision, first.revision)
+  assert.equal(readFileSync(join(home, 'state.json'), 'utf8'), saved)
 })
 
 test('a reading host follows the other host\'s keys, never writes them, and keeps them after taking over', async (t) => {

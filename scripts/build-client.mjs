@@ -2,6 +2,7 @@
 // Modifications Copyright (c) 2026 DSH ChatChat contributors.
 
 import { build } from 'esbuild'
+import { verifyCore } from './core-package.mjs'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -24,6 +25,7 @@ export function assetDefines() {
 }
 
 export async function buildClient({ write = true, library = false } = {}) {
+  verifyCore()
   return build({
     absWorkingDir: root,
     entryPoints: ['src/client/index.js'],
