@@ -63,6 +63,7 @@ import { QueueDock, QUEUE_CSS } from './queue-dock.js'
 import { noticeApprovals } from './approval-notices.js'
 import { listedOpener } from './open-listed.js'
 import { RIGHTBAR_ATTRIBUTES, columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from './right-panel.js'
+import { TerminalView } from './terminal.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'conversation', 'slots', 'theme', 'layout']
 
@@ -211,6 +212,7 @@ export function apply(ctx, integration = {}) {
     const current = roster.getSnapshot()
     // Connector and capability states change without a new revision.
     const live = {}
+    if (value.readOnly !== undefined && value.readOnly !== current.readOnly) live.readOnly = value.readOnly
     if (value.branding !== undefined && value.branding !== current.branding) live.branding = value.branding
     if (value.connectors !== undefined && JSON.stringify(value.connectors) !== JSON.stringify(current.connectors ?? [])) live.connectors = value.connectors
     if (value.capabilityStatuses !== undefined && JSON.stringify(value.capabilityStatuses) !== JSON.stringify(current.capabilityStatuses ?? {})) live.capabilityStatuses = value.capabilityStatuses
@@ -994,6 +996,7 @@ export function apply(ctx, integration = {}) {
     [BROWSER_CSS, 'browser'],
   ]
   const installConversation = () => [
+    () => shadow('conversation.view', { id: 'chatchat-terminal', label: t('ChatChat Terminal'), inject: face }, TerminalView),
     () => installCompiledStyles(CONVERSATION_CSS, 'conversation'),
     () => installCompiledStyles(TURN_ERROR_CSS, 'turn-errors'),
     () => installCompiledStyles(QUEUE_CSS, 'queue'),

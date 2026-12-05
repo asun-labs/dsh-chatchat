@@ -22,7 +22,9 @@ export function install(rt) {
   const { ctx, state } = rt
   const encoder = new TextEncoder()
   /** @type {Set<ReadableStreamDefaultController<Uint8Array>>} */
-  const clients = new Set()
+  const clients = new Set(), observers = new Set()
+  const listening = () => clients.size > 0 || observers.size > 0
+  let observedSince = null, streamBytes = 0
   const send = (controller, chunk) => {
     if ((controller.desiredSize ?? 0) < -MAX_QUEUED) {
       leave(controller)
@@ -33,26 +35,33 @@ export function install(rt) {
   const publish = (event, data) => {
     const chunk = encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     for (const controller of clients) send(controller, chunk)
+    for (const listener of observers) {
+      try { listener({ event, data }) } catch { rt.warn?.('Live feed observer failed') }
+    }
   }
 
   const offSaved = rt.onSaved(() => {
-    if (clients.size > 0) publish('revision', { revision: state.revision })
+    if (listening()) publish('revision', { revision: state.revision })
   })
 
   let liveTimer
   const live = () => {
-    if (clients.size === 0 || liveTimer !== undefined) return
+    if (!listening() || liveTimer !== undefined) return
     liveTimer = setTimeout(() => {
       liveTimer = undefined
       publish('live', {})
     }, LIVE_DELAY_MS)
   }
+  // 审批的打开和结束不一定伴随 Agent 状态或团队保存事件。
+  const offApproval = rt.onApproval?.(kind => {
+    if (kind === 'open' || kind === 'settled') live()
+  })
   ctx.on('agent/status', ({ agent }) => {
     if (rt.selfOf(agent.id) !== undefined) live()
   })
 
-  ctx.on('session/event', (session, event) => {
-    if (clients.size === 0) return
+  ctx.on('session/event', function liveFeedSessionEvent(session, event) {
+    if (!listening()) return
     const botId = rt.chatOwners.get(session.id)
     if (botId === undefined) return
     for (const item of rt.displayItems(session.id, [event])) publish('message', { botId, sessionId: session.id, item })
@@ -65,17 +74,36 @@ export function install(rt) {
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (frame.type === 'start') {
       const botId = rt.chatOwners.get(agent.id)
-      if (clients.size === 0 || botId === undefined || (state.exchangeTurns[agent.id] ?? []).includes(frame.turn)) return
-      writing.set(frame.attemptId, { botId, sessionId: agent.id })
+      if (!listening() || botId === undefined || (state.exchangeTurns[agent.id] ?? []).includes(frame.turn)) return
+      writing.set(frame.attemptId, { botId, sessionId: agent.id, text: '', bytes: 0, partial: observers.size === 0 })
       publish('stream', { botId, sessionId: agent.id, attemptId: frame.attemptId, phase: 'start' })
       return
     }
     const target = writing.get(frame.attemptId)
     if (target === undefined) return
-    if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta') publish('stream', { ...target, attemptId: frame.attemptId, text: frame.chunk.text })
-    else if (frame.type === 'end') {
-      writing.delete(frame.attemptId)
-      publish('stream', { ...target, attemptId: frame.attemptId, phase: 'end' })
+    const address = { botId: target.botId, sessionId: target.sessionId, attemptId: frame.attemptId }
+    if (frame.type === 'chunk' && frame.chunk?.type === 'text-delta') {
+      if (observers.size) {
+        streamBytes -= target.bytes
+        target.text += frame.chunk.text
+        let bytes = Buffer.from(target.text)
+        if (bytes.length > 65536) {
+          let start = bytes.length - 65536
+          while ((bytes[start] & 0xc0) === 0x80) start++
+          bytes = bytes.subarray(start)
+          // Keep a trailing UTF-16 half intact until the next delta completes it.
+          target.text = target.text.slice(-bytes.toString('utf8').length); target.partial = true
+        }
+        target.bytes = bytes.length; streamBytes += target.bytes
+        for (const entry of writing.values()) {
+          if (streamBytes <= 2 * 1024 * 1024) break
+          streamBytes -= entry.bytes; entry.text = ''; entry.bytes = 0; entry.partial = true
+        }
+      }
+      publish('stream', { ...address, text: frame.chunk.text })
+    } else if (frame.type === 'end') {
+      streamBytes -= target.bytes; writing.delete(frame.attemptId)
+      publish('stream', { ...address, phase: 'end' })
     }
   })
 
@@ -86,9 +114,21 @@ export function install(rt) {
   const leave = (controller) => {
     clients.delete(controller)
     requests.delete(controller)
-    if (clients.size === 0) writing.clear()
+    if (!listening()) { writing.clear(); streamBytes = 0 }
     try { controller.close() } catch { /* already closed or errored */ }
   }
+
+  rt.onFeed = listener => {
+    if (!observers.size) {
+      observedSince = Date.now(); streamBytes = 0
+      for (const entry of writing.values()) { entry.text = ''; entry.bytes = 0; entry.partial = true }
+    }
+    observers.add(listener)
+    return () => { observers.delete(listener); if (!listening()) { writing.clear(); streamBytes = 0 } }
+  }
+  // shortcut: only text observed after subscription is retained; full earlier text comes from native history.
+  rt.feedSnapshot = () => ({ since: observedSince, coverage: 'since-subscribe', streams: [...writing].map(([attemptId, entry]) => ({ attemptId, botId: entry.botId, sessionId: entry.sessionId, text: entry.text, partial: entry.partial })) })
+  for (const event of ['settings/document-updated', 'llm/adapters-updated', 'credentials/reference-updated', 'credentials/record-updated']) ctx.on(event, () => { if (observers.size) live() })
 
   ctx.effect(() => ctx.connection.fetch.register({
     path: FEED_ROUTE,
@@ -119,6 +159,8 @@ export function install(rt) {
       clearInterval(keepalive)
       clearTimeout(liveTimer)
       offSaved()
+      offApproval?.()
+      observers.clear(); writing.clear(); streamBytes = 0
       for (const controller of clients) leave(controller)
     }
   }, 'seal-dot: live feed')

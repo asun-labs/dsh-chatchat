@@ -63,7 +63,7 @@ export function install(rt) {
     // `sessionId` is the group's own Session's current part, `ownParts` its earlier
     // ones; `parts` the members' hidden group Sessions and their earlier segments,
     // for usage.
-    rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, ...room }) => {
+    rooms: Object.values(state.rooms).map(({ log, seen, paused, sessions, segments, parts: ownParts, callBatches, ...room }) => {
       const parts = [...Object.values(sessions ?? {}), ...Object.values(segments ?? {}).flat().map(segment => segment.sessionId), ...(ownParts ?? []).map(segment => segment.sessionId)]
       const last = (log ?? []).filter(line => line.kind === undefined).at(-1)
       return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, ...(last ? { preview: last.who === 'User' ? last.text : `${last.who}：${last.text}` } : {}) }
@@ -117,6 +117,7 @@ export function install(rt) {
   // turn there runs; the approvals waiting; per Bot, who it waits for to hand back work;
   // and per Session, when its running turn began.
   const live = () => ({
+    readOnly: rt.readOnly() ?? null,
     activity: rt.activityView(),
     work: { bots: rt.workView(), rooms: rt.roomWorkView(), approvals: rt.approvalsView(), waiting: rt.waitingView?.() ?? {}, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {} },
     memoryNews: rt.memoryNews(),
@@ -146,71 +147,97 @@ export function install(rt) {
     if (liveCache?.json === json) return liveCache
     return liveCache = { key: `${liveRun}:${++liveSeq}`, value, json }
   }
+  const stateView = answer => ({ ...view(), liveKey: answer.key, ...answer.value })
+  const prepareSnapshot = async () => {
+    if (rt.readOnly() === undefined && (!rt.handover || rt.handover.status().phase === 'accepting')) {
+      await rt.bootstrap()
+      assertRequestIdentity()
+    }
+    await rt.catalog()
+    await rt.loadSecrets()
+  }
+  rt.captureBotSnapshot = () => ({ ...stateView(liveAnswer()), streaming: rt.feedSnapshot?.() ?? { coverage: 'since-subscribe', streams: [] } })
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models'])
+  const READS = new Set(['file-info', 'file-download-open', 'file-download-chunk', 'file-close', 'sync-info', 'sync-open', 'sync-page', 'sync-events', 'sync-close', 'remote-state', 'runtime-status', 'terminal-list', 'terminal-attach', 'terminal-poll', 'terminal-close', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models'])
+  const HANDOVER_WRITES = new Set(['file-close', 'remote-stop', 'terminal-close', 'browser-result', 'diagnostics-clear', 'update-install', 'dsh-update-install', 'approval-answer'])
+  const CONTINUATIONS = new Set(['file-upload-chunk', 'file-upload-finish', 'file-close', 'remote-stop', 'remote-revoke-device', 'approval-answer', 'answer-question', 'view-reply', 'dismiss-question', 'dismiss-view', 'stop-member-work', 'stop-room-work', 'browser-result', 'browser-stop', 'browser-takeover', 'browser-give-back', 'side-cancel', 'side-close', 'terminal-close', 'secret-set', 'secret-allow', 'secret-cancel', 'connector-sign-in-code', 'connector-cancel', 'connector-request-cancel', 'mail-send-answer', 'mail-sign-in-code', 'capability-approve'])
 
-  async function setPrefs(body) {
+  let prefsWriting = Promise.resolve()
+  const setPrefs = body => {
+    const pending = prefsWriting.then(() => writePrefs(body))
+    prefsWriting = pending.catch(() => {})
+    return pending
+  }
+  async function writePrefs(body) {
+    assertRequestIdentity()
+    const previous = state.prefs
+    const prefs = { ...previous }
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
-      state.prefs.theme = body.theme
+      prefs.theme = body.theme
     }
     if (body.accent !== undefined) {
-      if (body.accent === null || body.accent === '') delete state.prefs.accent
-      else if (/^#[0-9a-f]{6}$/i.test(body.accent)) state.prefs.accent = body.accent
+      if (body.accent === null || body.accent === '') delete prefs.accent
+      else if (/^#[0-9a-f]{6}$/i.test(body.accent)) prefs.accent = body.accent
       else throw invalid('Accent must be a #rrggbb color')
     }
     if (body.motion !== undefined) {
-      if (body.motion === null || body.motion === 'normal') delete state.prefs.motion
-      else if (body.motion === 'quiet' || body.motion === 'lively') state.prefs.motion = body.motion
+      if (body.motion === null || body.motion === 'normal') delete prefs.motion
+      else if (body.motion === 'quiet' || body.motion === 'lively') prefs.motion = body.motion
       else throw invalid('Motion must be quiet, normal or lively')
     }
     if (body.layout !== undefined) {
-      if (body.layout === null || body.layout === 'bubble') delete state.prefs.layout
-      else if (body.layout === 'flat') state.prefs.layout = body.layout
+      if (body.layout === null || body.layout === 'bubble') delete prefs.layout
+      else if (body.layout === 'flat') prefs.layout = body.layout
       else throw invalid('Layout must be bubble or flat')
     }
     if (body.width !== undefined) {
-      if (body.width === null || body.width === 80) delete state.prefs.width
-      else if (Number.isInteger(body.width) && body.width >= 50 && body.width <= 100) state.prefs.width = body.width
+      if (body.width === null || body.width === 80) delete prefs.width
+      else if (Number.isInteger(body.width) && body.width >= 50 && body.width <= 100) prefs.width = body.width
       else throw invalid('Width must be a whole percent from 50 to 100')
     }
     if (body.flatWidth !== undefined) {
-      if (body.flatWidth === null || body.flatWidth === 100) delete state.prefs.flatWidth
-      else if (Number.isInteger(body.flatWidth) && body.flatWidth >= 50 && body.flatWidth <= 100) state.prefs.flatWidth = body.flatWidth
+      if (body.flatWidth === null || body.flatWidth === 100) delete prefs.flatWidth
+      else if (Number.isInteger(body.flatWidth) && body.flatWidth >= 50 && body.flatWidth <= 100) prefs.flatWidth = body.flatWidth
       else throw invalid('Flat text width must be a whole percent from 50 to 100')
     }
     if (body.defaultBotModel !== undefined) {
       // The model new Bots start on when a create names none. It resolves now, so the
       // saved ref is one the catalog served at save time; a create still re-checks it.
-      if (body.defaultBotModel === null || body.defaultBotModel === '') delete state.prefs.defaultBotModel
+      if (body.defaultBotModel === null || body.defaultBotModel === '') delete prefs.defaultBotModel
       else if (rt.isLocalAgentRef?.(body.defaultBotModel) === true) throw invalid('A local agent cannot be the default model: a new Bot chooses to run on one when it is created')
       else {
         const model = await rt.resolveModel(body.defaultBotModel)
         assertRequestIdentity()
-        state.prefs.defaultBotModel = model
+        prefs.defaultBotModel = model
       }
     }
     if (body.thinking !== undefined) {
       // A value this version does not know is ignored, not refused: the toggle
       // may grow more states later.
-      if (body.thinking === true) state.prefs.thinking = true
-      else if (body.thinking === false || body.thinking === null) delete state.prefs.thinking
+      if (body.thinking === true) prefs.thinking = true
+      else if (body.thinking === false || body.thinking === null) delete prefs.thinking
     }
     if (body.enterToSend !== undefined) {
-      if (body.enterToSend === false) state.prefs.enterToSend = false
-      else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
+      if (body.enterToSend === false) prefs.enterToSend = false
+      else if (body.enterToSend === true || body.enterToSend === null) delete prefs.enterToSend
     }
     if (body.memoryAutoRecall !== undefined) {
-      if (body.memoryAutoRecall === false) state.prefs.memoryAutoRecall = false
-      else delete state.prefs.memoryAutoRecall
+      if (body.memoryAutoRecall === false) prefs.memoryAutoRecall = false
+      else delete prefs.memoryAutoRecall
     }
     if (body.memoryLimits !== undefined) {
       const sizes = Object.entries(body.memoryLimits ?? {}).filter(([scope, size]) => MEMORY_LIMIT_SCOPES.has(scope) && Number.isInteger(size) && size >= MEMORY_LIMIT_MIN && size <= MEMORY_LIMIT_MAX)
-      if (sizes.length === 0) delete state.prefs.memoryLimits
-      else state.prefs.memoryLimits = { ...state.prefs.memoryLimits, ...Object.fromEntries(sizes) }
+      if (sizes.length === 0) delete prefs.memoryLimits
+      else prefs.memoryLimits = { ...prefs.memoryLimits, ...Object.fromEntries(sizes) }
     }
-    return rt.save()
+    assertRequestIdentity()
+    if (state.prefs !== previous) throw Object.assign(new Error('Preferences changed while this update was waiting; retry it.'), { code: 'bot/stale' })
+    const restore = () => { if (state.prefs === prefs) state.prefs = previous }
+    state.prefs = prefs
+    try { return await rt.save({ required: true, onFailure: restore }) }
+    catch (error) { restore(); throw error }
   }
 
   const originalLoad = rt.load.bind(rt)
@@ -219,7 +246,7 @@ export function install(rt) {
     assertRequestIdentity()
     return value
   }
-  const execute = async (endpoint, payload, signal) => {
+  const execute = async (endpoint, payload, signal, connection) => {
     try {
       const body = payload ?? {}
       await rt.refresh()
@@ -227,20 +254,17 @@ export function install(rt) {
       const readOnly = rt.readOnly()
       if (readOnly !== undefined && !READS.has(endpoint)) return fail(readOnly, 'bot/read-only')
       switch (endpoint) {
+        case 'runtime-status':
+          return ok({ revision: state.revision, readOnly: readOnly ?? null })
         case 'state': {
           if (typeof body.locale === 'string' && /^[a-z]{2,3}(-[\w-]+)?$/i.test(body.locale)) uiLocale = body.locale
-          if (readOnly === undefined) {
-            await rt.bootstrap()
-            assertRequestIdentity()
-          }
-          await rt.catalog()
-          await rt.loadSecrets()
+          await prepareSnapshot()
           const answer = liveAnswer()
           if (body.since === state.revision && (body.models === undefined || body.models === modelsKey())) {
             if (body.live === answer.key) return ok({ revision: state.revision, branding: rt.branding.id, unchanged: true, liveKey: answer.key })
             return ok({ revision: state.revision, branding: rt.branding.id, unchanged: true, liveKey: answer.key, ...answer.value })
           }
-          return ok({ ...view(), liveKey: answer.key, ...answer.value })
+          return ok(stateView(answer))
         }
         case 'models':
           await rt.catalog({ fresh: true })
@@ -480,21 +504,21 @@ export function install(rt) {
           return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(view())
         }
         case 'dismiss-question':
+        case 'dismiss-view': {
           await rt.load()
-          if (rt.own(state.questions, body.sessionId) !== undefined) {
-            rt.closeCard(body.sessionId, state.questions[body.sessionId], 'dismissed')
-            delete state.questions[body.sessionId]
+          const question = endpoint === 'dismiss-question'
+          const cards = question ? state.questions : state.views
+          const pending = rt.own(cards, body.sessionId)
+          const expected = body[question ? 'questionId' : 'viewId']
+          // 新客户端按卡片 ID 条件关闭；不带 ID 的旧调用继续保留原契约。
+          if (expected !== undefined && (typeof expected !== 'string' || !expected || pending?.id !== expected)) return fail('This card is no longer open', 'bot/stale')
+          if (pending !== undefined) {
+            rt.closeCard(body.sessionId, pending, 'dismissed')
+            delete cards[body.sessionId]
             await rt.save()
           }
           return ok(true)
-        case 'dismiss-view':
-          await rt.load()
-          if (rt.own(state.views, body.sessionId) !== undefined) {
-            rt.closeCard(body.sessionId, state.views[body.sessionId], 'dismissed')
-            delete state.views[body.sessionId]
-            await rt.save()
-          }
-          return ok(true)
+        }
         case 'secret-set':
         case 'secret-allow':
         case 'secret-cancel':
@@ -580,9 +604,12 @@ export function install(rt) {
         }
         case 'send': {
           const text = String(body.text ?? '').trim()
-          if (text === '' || typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
+          const content = body.content === undefined ? [{ type: 'text', text }] : body.content
+          if (typeof body.sessionId !== 'string' || !Array.isArray(content) || !content.length || content.length > 128
+            || content.some(part => !part || (part.type !== 'text' || typeof part.text !== 'string') && (part.type !== 'file' || typeof part.receiptId !== 'string' || !part.receiptId || part.receiptId.length > 256))
+            || !content.some(part => part.type === 'file' || part.text.trim())) return fail('Nothing to send', 'bot/invalid')
           await rt.load()
-          await rt.sendUser({ sessionId: body.sessionId, content: [{ type: 'text', text }] })
+          await rt.sendUser({ sessionId: body.sessionId, content: content.map(part => part.type === 'text' ? { type: 'text', text: part.text } : { type: 'file', receiptId: part.receiptId }) })
           return ok(true)
         }
         case 'btw-delete': {
@@ -734,6 +761,21 @@ export function install(rt) {
           await rt.diagnostics.clear()
           return ok(true)
         default:
+          if (endpoint.startsWith('file-')) return ok(await rt.fileEndpoint(endpoint.slice('file-'.length), body, connection))
+          if (endpoint.startsWith('sync-')) {
+            const method = endpoint.slice('sync-'.length)
+            if (method === 'open') {
+              rt.syncEndpoint('info', body, connection)
+              await prepareSnapshot()
+              assertRequestIdentity()
+            }
+            return ok(rt.syncEndpoint(method, body, connection))
+          }
+          if (endpoint.startsWith('remote-')) {
+            if (connection) return fail('Manage paired devices from this Host settings', 'bot/refused')
+            return ok(await rt.remoteEndpoint(endpoint.slice('remote-'.length), body))
+          }
+          if (endpoint.startsWith('terminal-')) return ok(await rt.terminalEndpoint(endpoint.slice('terminal-'.length), body, connection))
           if (endpoint.startsWith('computer-')) {
             await rt.load()
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body))
@@ -747,19 +789,26 @@ export function install(rt) {
       return fail(message, code)
     }
   }
-  const handle = (endpoint, payload, signal) => identityBoundary.run(() => execute(endpoint, payload, signal))
+  const handle = (endpoint, payload, signal, connection) => identityBoundary.run(() => {
+    const operation = () => execute(endpoint, payload, signal, connection)
+    return !rt.handover || READS.has(endpoint) && !HANDOVER_WRITES.has(endpoint)
+      ? operation() : rt.handover.run(operation, CONTINUATIONS.has(endpoint))
+  })
     .catch(error => fail(error?.message ?? String(error), errorCode(error)))
 
   // How a user message reaches a Session: a Bot id, a group chat's id, or an earlier
   // part of either resolves to its current part. `content` is the prompt blocks DSH
   // takes (text, image, file receipts); `requestId` lands on the message's source.
-  async function sendUser({ sessionId: ref, content, requestId = randomUUID() }) {
+  function promptSession(ref) {
     const past = rt.pastOwners.get(ref)
     const room = rt.roomOf(ref)
-    const sessionId = rt.botOf(ref) ? rt.chatOf(ref)
+    return rt.botOf(ref) ? rt.chatOf(ref)
       : room !== undefined ? rt.sessionOfRoom(room)
         : past?.roomId === undefined && past !== undefined ? rt.chatOf(past.botId)
           : past !== undefined ? rt.sessionOfRoom(rt.roomOf(past.roomId)) : ref
+  }
+  async function sendUser({ sessionId: ref, content, requestId = randomUUID() }) {
+    const sessionId = promptSession(ref)
     await rt.ensureCapabilities(sessionId)
     assertRequestIdentity()
     await ctx.sessionController.prompt({
@@ -795,7 +844,7 @@ export function install(rt) {
     return true
   }
 
-  Object.assign(rt, { sendUser, answerQuestion })
+  Object.assign(rt, { sendUser, promptSession, answerQuestion, botEndpoint: handle, conditionalCardDismiss: true })
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => ctx.connection.fetch.register({
