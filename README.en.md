@@ -91,3 +91,13 @@ DSH ChatChat is an independently maintained and distributed DSH plugin. Other pr
 ## Sources and licenses
 
 Based on [DS-Bot](https://github.com/Fei-Craft/DS-Bot) under [Apache-2.0](LICENSE). See [our modifications](MODIFICATIONS.md) and [NOTICE](NOTICE) for changes, third-party copyrights and licenses.
+
+### ChatChat Terminal (0.1.24)
+
+Bot and group conversations gain an optional ChatChat Terminal view, available in More Views when space is limited. Only New terminal starts the host-selected shell in the exact conversation working folder. Reconnected views begin read-only; claiming input, releasing it, and stopping the process are separate actions. Closing the view or desktop releases input while the independent PTY continues. Native chat, drafts, files and voice remain owned by DSH.
+
+This milestone includes the built Windows x64 bridge and its dependency notices. Other platforms, complete upgrades, palette history, binary mouse transport, deleted-resource cleanup and account process revocation remain pending, along with the full team daemon and remote stages. ConPTY projection and emulator fidelity are separate evidence.
+
+### Optional complete team Host (0.1.28 developer entry)
+
+The service adapter can boot a complete native DSH profile behind the Core control plane. Bot/group scheduling, sessions, tools and native client protocol stay in that one Host, and browser disconnect does not stop its work. Embedded startup remains the default. The optional patch for the pinned Desktop release adds mode selection and cancellable drain-before-backup handover; ordinary plugin installation does not replace the Desktop app; see the development guide for the explicit service API and isolated native fixture.

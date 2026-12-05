@@ -237,3 +237,10 @@ Based on DS-Bot: https://github.com/Fei-Craft/DS-Bot.
 See MODIFICATIONS.md for the scope of changes. Upstream and third-party
 copyrights and licenses remain applicable to their respective work.
 Avatar sources and permissions: assets/avatar-catalog/PROVENANCE.md.
+
+The bundled chatchat includes Orca source (MIT, Copyright (c) 2026 Lovecast Inc.) and Zod 4.6.7 (MIT, Copyright (c) 2025 Colin McDonnell). See lib/core/NOTICE, lib/core/third-party/orca/LICENSE and lib/core/third-party/zod/LICENSE in the precompiled package.
+The optional Core terminal runtime also bundles pinned xterm.js headless, serialize and Unicode11 components under MIT; versioned source and license records are in lib/core/third-party/xterm/. It is not loaded by the ordinary DSH Bot entry.
+
+Optional ChatChat Terminal bundles xterm.js browser/fit/Unicode packages and the built Orca PTY bridge through the fixed chatchat artifact. Exact versions, MIT notices, native dependency licenses and source provenance are retained under lib/core/third-party/ and lib/core/dist/native/.
+
+The optional DSH NEXT host handover patch is derived from Anywhere Labs DSH Desktop, Copyright (c) 2026 Anywhere Labs, MIT. Source is pinned to 1224167a8b480cbdd143197051a60bcb9039d7d8; see integrations/dsh-desktop-next/manifest.json and LICENSE.desktop. Installing ChatChat does not apply that host patch automatically.

@@ -7,6 +7,10 @@ on:
         description: Package version to release from main (without v)
         required: true
         type: string
+      core_artifact_url:
+        description: HTTPS URL of the Core tgz pinned in chatchat.lock.json
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -36,7 +40,14 @@ jobs:
           test -f "docs/releases/${RELEASE_VERSION}.md"
       - name: Use the verified packaging toolchain
         run: npm install --global npm@11.21.3
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - name: Import pinned Core and build
+        env:
+          CORE_ARTIFACT_URL: ${{ inputs.core_artifact_url }}
+        run: |
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --url "$CORE_ARTIFACT_URL" --output "$RUNNER_TEMP/chatchat.tgz"
+          npm run core:install -- "$RUNNER_TEMP/chatchat.tgz"
+          npm run build
       - name: Install test browsers
         run: npx playwright install --with-deps chromium chrome
       - name: Run inherited regression tests
