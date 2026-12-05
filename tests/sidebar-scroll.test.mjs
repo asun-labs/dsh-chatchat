@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chromiumLaunchOptions } from './test-environment.mjs'
 import { test } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -51,7 +52,7 @@ for (const wide of [true, false]) {
     } finally { dom.window.close() }
     if (wide) {
       const { chromium } = require('playwright')
-      const browser = await chromium.launch({ headless: true, channel: 'chrome' })
+      const browser = await chromium.launch(chromiumLaunchOptions(chromium))
       t.after(() => browser.close())
       const page = await browser.newPage({ viewport: { width: 600, height: 600 } })
       for (const width of [272, 340]) {

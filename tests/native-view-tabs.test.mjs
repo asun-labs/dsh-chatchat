@@ -1,4 +1,4 @@
-import { desktopRequire } from './test-environment.mjs'
+import { chromiumLaunchOptions, desktopRequire } from './test-environment.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -73,7 +73,7 @@ test('installed native tabs keep view selection, More actions and pinning indepe
     }
     createRoot(document.querySelector('main')).render(h(Scene))
   ` }, bundle: true, write: false, format: 'iife', platform: 'browser', define: { 'process.env.NODE_ENV': '"production"' } })
-  const browser = await chromium.launch({ headless: true, channel: 'chrome' })
+  const browser = await chromium.launch(chromiumLaunchOptions(chromium))
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1100, height: 700 } })
   const errors = []

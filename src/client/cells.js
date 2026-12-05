@@ -976,7 +976,7 @@ function RelayEvent({ reply, bot, sessionId, actions }) {
   return null
 }
 
-function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi, useWork }) {
+function GroupReplies({ sessionId, callId, done, content, interrupted, roster, actions, useUi, useWork }) {
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
     if (done) return undefined
@@ -996,7 +996,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi
   }, [done, sessionId, callId])
   let replies = live.replies
   let broken = false
-  if (done) {
+  if (done && !interrupted) {
     const parsed = parseReplies(contentText(content))
     replies = parsed.replies.length ? parsed.replies : live.replies
     broken = parsed.broken
@@ -1008,7 +1008,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi
     const tool = work.bots?.[id]?.tool
     return tool ? [tool, workPhrase(work.bots[id])] : []
   }))) ?? '[]')
+  const notice = interrupted ? h('div', { className: 'bt-event', role: 'status' }, t('This group round was interrupted')) : null
   if (replies.length === 0 && pending.length === 0) {
+    if (notice) return h('div', { className: 'bt-group-replies' }, notice)
     // A pruned tool result left nothing to draw; keep a marker row instead of an
     // empty turn, which reads as a blank gap on a narrow first paint.
     return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)
@@ -1031,6 +1033,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useUi
       }
       return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, room, roster, actions, msgKey: callId ? `${sessionId}:${callId}:${index}` : undefined, useUi, time, duration })
     }),
+    notice,
     pending.map((id, at) => {
       const bot = roster.byId[id]
       if (!bot) return null
@@ -1101,7 +1104,7 @@ function renderCall(call, { sessionId, roster, actions, useUi, useWork, findBot,
       return done && target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':
-      return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useUi, useWork })
+      return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, interrupted: done && call.isError && (call.error?.code === 'ABORTED' || call.error?.name === 'AbortError'), roster, actions, useUi, useWork })
     case 'create_group':
     case 'update_group':
     case 'delete_group':

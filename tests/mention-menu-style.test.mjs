@@ -1,8 +1,7 @@
-import { desktopRequire, productRoot } from './test-environment.mjs'
+import { chromiumLaunchOptions, desktopRequire, productRoot } from './test-environment.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -60,7 +59,7 @@ test('Bot trigger menus have opaque native surfaces without changing ordinary me
       } : undefined)
     } }],
     define: { 'process.env.NODE_ENV': '"production"', __SEAL_DOT_ICON__: '""' } })
-  browser = await chromium.launch({ headless: true, ...(existsSync(chromium.executablePath()) ? {} : { channel: 'chrome' }) })
+  browser = await chromium.launch(chromiumLaunchOptions(chromium))
   for (const dark of [true, false]) await t.test(dark ? 'dark' : 'light', async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 400 } })
     try {

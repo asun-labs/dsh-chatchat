@@ -770,6 +770,16 @@ test('a pruned group relay still draws the replies that survived', () => {
   assert.match(text(gone), /The group replies could not be shown/)
 })
 
+test('a native aborted group relay is an interrupted round rather than a corrupt reply', () => {
+  const out = show(call('group_relay', 'direct', { content: 'Error: tool call aborted', isError: true, error: { name: 'AbortError', code: 'ABORTED' } }), { sessionId: 'room' })
+  assert.match(text(out), /This group round was interrupted/)
+  assert.doesNotMatch(text(out), /could not be shown/)
+  assert.equal(find(out, node => node.props?.role === 'status')?.props.children[0], 'This group round was interrupted')
+  const corrupt = shown(call('group_relay', 'direct', { content: '{"replies":[' }), { sessionId: 'room' })
+  assert.match(corrupt, /The group replies could not be shown/)
+  assert.doesNotMatch(corrupt, /was interrupted/)
+})
+
 // The prune marker's "]" must not end the scan, and a cut inside a string must
 // not hide the replies after it either.
 test('a group relay recovers replies after the prune marker', () => {

@@ -159,13 +159,9 @@ test('shared atomic file replacement rejects the request identity after an async
 
 test('an old rejected write never rolls back the new account concurrent state/save', async t => {
   const h = await harness(t)
-  const entered = deferred(), release = deferred(), queued = deferred()
-  const write = fs.writeFile, save = h.rt.save
+  const entered = deferred(), release = deferred()
+  const write = fs.writeFile
   let held = false
-  h.rt.save = (...args) => {
-    if (h.rt.state.prefs.theme === 'light') queued.resolve()
-    return save(...args)
-  }
   fs.writeFile = async (path, ...args) => {
     await write(path, ...args)
     if (!held && path === `${h.statePath}.${process.pid}.tmp`) { held = true; entered.resolve(); await release.promise }
@@ -176,7 +172,6 @@ test('an old rejected write never rolls back the new account concurrent state/sa
     await entered.promise
     h.setSession({ accountId: 'other-account', epoch: 2 })
     const newRequest = h.call('set-prefs', { theme: 'light' })
-    await queued.promise
     release.resolve()
     assert.equal((await oldRequest).error.code, 'bot/identity-changed')
     assert.equal((await newRequest).ok, true)
@@ -204,4 +199,27 @@ test('a returned RPC does not permanently fence its admitted native background w
   await background
   assert.equal((await h.saved()).prefs.theme, 'native-background')
   assert.equal((await h.call('set-prefs', { theme: 'dark' })).error.code, 'bot/authentication-required')
+})
+
+
+test('an invalid preference patch cannot leave earlier fields mutated in memory or storage', async t => {
+  const h = await harness(t), before = await h.saved()
+  const response = await h.call('set-prefs', { theme: 'dark', width: 1 })
+  assert.equal(response.error.code, 'bot/invalid')
+  assert.equal(h.rt.state.prefs.theme, undefined)
+  assert.deepEqual(await h.saved(), before)
+})
+
+test('preferences replaced while a model resolves are retained instead of overwritten by the old draft', async t => {
+  const h = await harness(t), entered = deferred(), release = deferred()
+  h.rt.resolveModel = async () => { entered.resolve(); await release.promise; return 'fixture/model' }
+  const pending = h.call('set-prefs', { defaultBotModel: 'fixture/model' })
+  await entered.promise
+  const current = { theme: 'light' }
+  h.rt.state.prefs = current
+  release.resolve()
+  assert.equal((await pending).error.code, 'bot/stale')
+  assert.equal(h.rt.state.prefs, current)
+  assert.equal((await h.call('set-prefs', { accent: '#112233' })).ok, true)
+  assert.deepEqual((await h.saved()).prefs, { theme: 'light', accent: '#112233' })
 })

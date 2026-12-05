@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chromiumLaunchOptions } from './test-environment.mjs'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -95,7 +96,7 @@ test('Bot, group and team folder menus use the native bridge and cancellation ke
     bundle: true, write: false, format: 'iife', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"', __SEAL_DOT_ICON__: '""' },
   })
-  const browser = await chromium.launch({ headless: true, channel: 'chrome' })
+  const browser = await chromium.launch(chromiumLaunchOptions(chromium))
   t.after(() => browser.close())
   for (const kind of ['bot', 'group', 'team']) await t.test(kind, async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 600 } })

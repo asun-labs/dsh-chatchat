@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chromiumLaunchOptions } from './test-environment.mjs'
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -61,7 +62,7 @@ test('Bot reply Markdown keeps primary contrast and consecutive sender heads sta
     await mkdir(process.env.CHATCHAT_CONTRAST_ARTIFACTS, { recursive: true })
     await writeFile(join(process.env.CHATCHAT_CONTRAST_ARTIFACTS, 'index.html'), html.replace('<main>', '<script>document.addEventListener("DOMContentLoaded",()=>document.body.setAttribute("data-ds-dark-theme",""))</script><main>'))
   }
-  browser = await chromium.launch({ headless: true, channel: 'chrome' })
+  browser = await chromium.launch(chromiumLaunchOptions(chromium))
   const page = await browser.newPage({ viewport: { width: 1100, height: 900 } })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

@@ -15,6 +15,31 @@ const roster = indexRoster({
 })
 const names = rows => rows.map(row => row.bot?.name ?? 'everyone')
 
+test('slash offers Bot mentions in team chats without claiming ordinary sessions or inline paths', async () => {
+  const current = indexRoster({
+    bots: [...roster.bots, { id: 'hidden', name: 'Hidden Bot', hidden: true }],
+    rooms: roster.rooms,
+  })
+  const sources = atSources({
+    roster: { getSnapshot: () => current },
+    sessions: { list: { getSnapshot: () => ({ ids: [], byId: {} }) } },
+    launched: () => false,
+    iconFor: () => 'session',
+  })
+  const slash = sources.find(source => source.trigger === '/')
+  assert.ok(slash, 'Bot candidates must be registered for slash input')
+  const query = { query: '', position: 'prefix' }
+  const privateRows = await slash.candidates({ sessionId: 'chief-2' }, query)
+  assert.deepEqual(privateRows.map(row => row.name), ['King', 'Writer', 'Hidden Bot'])
+  assert.deepEqual(slash.onPick({ candidate: privateRows[2] }), { text: '@Hidden Bot ' })
+  assert.deepEqual((await slash.candidates({ sessionId: 'room' }, query)).map(row => row.name), ['Chief', 'King', 'Everyone'])
+  assert.deepEqual((await slash.candidates({ sessionId: 'chief-2' }, { ...query, query: 'wri' })).map(row => row.name), ['Writer'])
+  assert.deepEqual(await slash.candidates({ sessionId: 'plain' }, query), [])
+  assert.deepEqual(await slash.candidates({ sessionId: 'chief-2' }, { ...query, position: 'inline' }), [])
+  const at = sources.find(source => source.name === BOTS_SOURCE)
+  assert.deepEqual((await at.candidates({ sessionId: 'chief-2' }, query)).map(row => row.name), ['King', 'Writer', 'Hidden Bot'])
+})
+
 test('a session mention is the one DSH writes and reads back', () => {
   for (const [id, label] of [['s-1', 'Chat with King'], ['会话/ä"x', 'a ] b \\ c'], ['', '']]) {
     const mention = sessionMention(id, label)

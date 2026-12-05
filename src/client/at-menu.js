@@ -114,5 +114,16 @@ export function atSources({ roster, sessions, launched, iconFor }) {
     },
     codec: { clipboardText: ref => ref, serialize: ref => Promise.resolve(ref) },
   }
-  return [bots, chats]
+  // Keep slash Bot choices on the same mention path as the existing @ menu.
+  const slashBots = {
+    ...bots,
+    trigger: '/',
+    name: `${BOTS_SOURCE}-slash`,
+    order: -40,
+    async candidates(session, req) {
+      if (req.position === 'inline') return []
+      return bots.candidates(session, req)
+    },
+  }
+  return [bots, chats, slashBots]
 }

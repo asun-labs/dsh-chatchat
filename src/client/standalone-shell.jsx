@@ -31,9 +31,12 @@ export function installStandaloneShell(ctx, Panel, actions) {
     }
     const onLeaveOfficeMode = () => actions.setSurface('agent')
     function Main() {
-      return <Panel Sidebar={Sidebar} HeaderTools={HeaderTools} standalone onLeaveOfficeMode={onLeaveOfficeMode} />
+      return <>
+        {/* Keep Native settings mounted; its trigger handles Desktop requests and its Portal leaves this anchor. */}
+        <style>{'[data-slot="sidebar"]{visibility:hidden}'}</style>
+        <Panel Sidebar={Sidebar} HeaderTools={HeaderTools} standalone onLeaveOfficeMode={onLeaveOfficeMode} />
+      </>
     }
-    releases.push(shadow('sidebar', {}, () => null))
     releases.push(shadow('shell.leading', {}, () => null))
     releases.push(shadow('main', { key: 'conversation' }, Main))
     ctx.layout.selectPanel(null)
