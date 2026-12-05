@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "repository": "https://github.com/anywhere-labs/dsh-desktop",
+  "commit": "1224167a8b480cbdd143197051a60bcb9039d7d8",
+  "tag": "v2.0.24-next",
+  "desktopVersion": "2.0.24-next",
+  "dshVersion": "0.2.2-rc.5",
+  "files": [
+    "dsh-desktop-next/src/client/settings.tsx",
+    "dsh-desktop-next/src/desktop-contract.ts",
+    "dsh-desktop-next/src/desktop-runtime.ts",
+    "dsh-desktop-next/src/host-process.ts",
+    "dsh-desktop-next/src/host/index.ts",
+    "dsh-desktop-next/src/main.ts",
+    "dsh-desktop-next/src/team-handover.ts",
+    "dsh-desktop-next/src/team-mode.ts",
+    "dsh-desktop-next/tests/main-lifecycle.spec.ts",
+    "dsh-desktop-next/tests/team-mode-runtime.spec.ts",
+    "dsh-desktop-next/tests/team-mode.spec.ts"
+  ],
+  "sha256": "1447f8847b610d560f311e5500a1322126e39d22e49d50b464f4132176ad0203",
+  "originalLfSha256": {
+    "dsh-desktop-next/src/client/settings.tsx": "0f73d2730a05328e558a3d150dd333efca12c92911d90523ce855bcbf9af3375",
+    "dsh-desktop-next/src/desktop-contract.ts": "e925a143b3cb481a1236f2ef9f6edace2c66942ea2ffbbadb366e6d3559599d8",
+    "dsh-desktop-next/src/desktop-runtime.ts": "8bb1cfbebf0d90b1c6b5bfe6405beb62145d09e8d7248ba1e57781a6e48155da",
+    "dsh-desktop-next/src/host-process.ts": "ebc1ad9498938bb1470d4c8c91daefcacd349c0d98c35073c280c215dc56e6d4",
+    "dsh-desktop-next/src/host/index.ts": "5593af1d518583ab59ffc1eb4918aa15152a7af4738f82fa565799c3aff00bce",
+    "dsh-desktop-next/src/main.ts": "3ab98332ed0ecabc0f8fec851c8909c49d36c5db9a8eefa1241cf077da77ef8e",
+    "dsh-desktop-next/tests/main-lifecycle.spec.ts": "1fc5cac02484863964403c19650e834cbe85a0c2a13c552d367bc8aa91bfbcfa"
+  }
+}

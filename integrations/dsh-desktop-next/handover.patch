@@ -1,0 +1,1125 @@
+diff --git a/dsh-desktop-next/src/client/settings.tsx b/dsh-desktop-next/src/client/settings.tsx
+--- a/dsh-desktop-next/src/client/settings.tsx
++++ b/dsh-desktop-next/src/client/settings.tsx
+@@ -157,8 +157,31 @@
+ /** General: background operation, system permissions, the setup wizard and app updates. */
+ function NextGeneralOptions({ adapter, state, language }: { adapter: NextSettingsAdapter; state: DesktopState; language: string }) {
+   const { t, busy, command, savePreference, failureLine } = useDesktopOptions(adapter, state, language)
++  const [cancelFailure, setCancelFailure] = useState('')
+   return <>
+     {failureLine}
++    {cancelFailure && <p role="alert" className="dshDesktopSettingsError">{cancelFailure}</p>}
++    <section className="dshDesktopSettingsGroup" aria-label={t('团队运行方式', 'Team execution mode')}>
++      <div className="dshDesktopSettingsMaterialField">
++        <span className="dshDesktopSettingsChoiceCopy">
++          <span className="dshDesktopSettingsChoiceTitle">{t('团队运行方式', 'Team execution mode')}</span>
++          <span className="dshDesktopSettingsChoiceBody">{state.teamModeAvailable
++            ? t('后台服务模式可在退出应用后继续工作。切换会等待任务完成并备份数据。', 'Service mode keeps working after the app quits. Switching waits for tasks and backs up data.')
++            : t('安装或更新 DSH ChatChat 并重启后可使用。', 'Install or update DSH ChatChat and restart to use this option.')}</span>
++        </span>
++        <DesktopSettingsSelect ariaLabel={t('团队运行方式', 'Team execution mode')}
++          value={state.teamMode ?? 'embedded'} disabled={busy || state.busy || state.safeMode || !state.teamModeAvailable}
++          options={[{ value: 'embedded', label: t('随桌面运行', 'With Desktop') }, { value: 'service', label: t('后台服务', 'Background service') }]}
++          onChange={mode => { if (mode === 'embedded' || mode === 'service') command({ type: 'team-mode', mode }) }} />
++      </div>
++      {state.teamModeTransition && <div role="status" className="dshDesktopSettingsUpdateRow">
++        <span>{state.teamModeTransition.phase === 'draining' ? t('正在等待任务完成…', 'Waiting for tasks to finish…')
++          : state.teamModeTransition.phase === 'backup' ? t('正在备份数据…', 'Backing up data…') : t('正在启动…', 'Starting…')}</span>
++        {state.teamModeTransition.phase === 'draining' && <Button variant="outline" size="sm" onClick={() => {
++          void adapter.bridge.command({ type: 'team-mode-cancel', id: state.teamModeTransition!.id }).then(() => adapter.refresh()).catch(error => { setCancelFailure(error instanceof Error ? error.message : String(error)); void adapter.refresh() })
++        }}>{t('取消切换', 'Cancel switch')}</Button>}
++      </div>}
++    </section>
+     <section className="dshDesktopSettingsGroup"><h3>{t('后台运行', 'Background operation')}</h3>
+       <DesktopSettingsToggleRow
+         label={t('关闭窗口后保持后台运行', 'Keep running after closing the window')}
+@@ -190,6 +213,7 @@
+       <NextDataDirectory state={state} language={language} unavailable={busy || state.busy || state.safeMode} run={command} />
+       <div className="dshDesktopSettingsToolActions">
+         {action('open-home', '打开数据目录', 'Open data directory')}{action('open-profile', '打开 Profile 目录', 'Open Profile directory')}
++        {action('restore-team-backup', '从 ChatChat 备份恢复副本', 'Restore a ChatChat backup copy')}
+       </div>
+     </section>
+   </>
+diff --git a/dsh-desktop-next/src/desktop-contract.ts b/dsh-desktop-next/src/desktop-contract.ts
+--- a/dsh-desktop-next/src/desktop-contract.ts
++++ b/dsh-desktop-next/src/desktop-contract.ts
+@@ -3,6 +3,7 @@
+ import type { DesktopAppIcon } from './app-icon.ts'
+ import type { DesktopHostExit } from './exit-code.ts'
+ import { DEFAULT_HOST_STARTUP_TIMEOUT, type DesktopStartupTimeoutFailure, type HostStartupTimeout } from './host-startup-limit.ts'
++import type { TeamMode, TeamModeTransition } from './team-mode.ts'
+ import type { Features, OnboardingChoices } from './profiles.ts'
+ import type { DesktopLanHttpsRuntimeSnapshot } from './lan-https-runtime.ts'
+ import type { DesktopPermissions } from './permissions.ts'
+@@ -64,6 +65,9 @@
+ export type DesktopFailureReport = { status: 'pending' } | { status: 'saved'; file: string } | { status: 'failed' }
+ 
+ export interface DesktopState {
++  teamMode?: TeamMode
++  teamModeAvailable?: boolean
++  teamModeTransition?: TeamModeTransition
+   selected: string
+   profiles: string[]
+   unavailableProfiles: string[]
+@@ -125,6 +129,9 @@
+ }
+ 
+ export type DesktopCommand =
++  | { type: 'restore-team-backup' }
++  | { type: 'team-mode'; mode: TeamMode }
++  | { type: 'team-mode-cancel'; id: string }
+   | { type: 'check-updates' | 'download-update' | 'install-update' }
+   | { type: 'recovery-action'; action: string; id?: string }
+   | ({ type: 'onboarding-complete'; profile: string; browserAccess?: boolean; networkExposure?: 'loopback' | 'lan' } & OnboardingChoices)
+diff --git a/dsh-desktop-next/src/desktop-runtime.ts b/dsh-desktop-next/src/desktop-runtime.ts
+--- a/dsh-desktop-next/src/desktop-runtime.ts
++++ b/dsh-desktop-next/src/desktop-runtime.ts
+@@ -1,14 +1,14 @@
+ /** Headless owner of the Host, desktop preferences, Profiles and recovery. */
+-import { randomBytes } from 'node:crypto'
++import { randomBytes, randomUUID } from 'node:crypto'
+ import { mkdtempSync } from 'node:fs'
+ import { cleanupDisposableTree } from '../../dsh-plugin-desktop/src/disposable-tree.ts'
+-import { dirname, join } from 'node:path'
++import { dirname, isAbsolute, join } from 'node:path'
+ import type { PlatformSession } from '@deepseek-ai/dsh-deepseek-account'
+ import { DesktopBackendController } from './backend-controller.ts'
+ import { DesktopHostExitError, DesktopHostFatalError, DesktopHostProcess, type DesktopPlatformLoginRequest } from './host-process.ts'
+ import { isDesktopAppIcon } from './app-icon.ts'
+ import { DesktopPreferenceStore, parsePreferences } from './desktop-preferences.ts'
+-import { DEFAULT_FEATURES, NextProfiles } from './profiles.ts'
++import { DEFAULT_FEATURES, NEXT_PACKAGE, NextProfiles } from './profiles.ts'
+ import { DEFAULT_PREFERENCES, DEFAULT_PROFILE, SAFE_MODE_PREFERENCES, type DesktopBrowserLinks, type DesktopFailureReport, type DesktopPreferences, type DesktopState, type DesktopNotification } from './desktop-contract.ts'
+ import { DesktopDiagnostics } from './diagnostics.ts'
+ import type { DesktopHostExit } from './exit-code.ts'
+@@ -27,6 +27,7 @@
+ import type { DesktopPermission, DesktopPermissionAction, DesktopPermissionSnapshot } from './permissions.ts'
+ import { SYSTEM_PROXY_ENV, type DesktopSystemProxyProbe } from './system-proxy.ts'
+ import { createOperationHistory } from './upstream-family.ts'
++import { isTeamMode, loadTeamService, readTeamMode, writeTeamMode, teamBackupDirectory, type TeamMode, type TeamModeTransition, type TeamHost, type TeamHostCallbacks } from './team-mode.ts'
+ import type { DesktopFailureStage } from '../../dsh-plugin-desktop/src/recovery-copy.ts'
+ 
+ interface RuntimeOptions {
+@@ -87,7 +88,11 @@
+   auth: { url: string; cookie: string; token: string; injections: readonly unknown[] } | undefined
+   lan: DesktopLanHttpsRuntime | undefined
+   private safeHome: string | undefined
+-  private hostProcess: DesktopHostProcess | undefined
++  private hostProcess: TeamHost | undefined
++  teamMode: TeamMode = 'embedded'
++  private teamModeAvailable = false
++  private teamModeTransition: (TeamModeTransition & { drainId?: string; cancelRequested?: boolean }) | undefined
++  private teamServiceOptions: Record<string, unknown> | undefined
+   /** The Host startup limit saved for the original environment, which recovery shows and changes even in Safe Mode. */
+   private savedStartupTimeout: HostStartupTimeout = DEFAULT_HOST_STARTUP_TIMEOUT
+   private readonly preferenceWarning = (message: string): void => { this.diagnostics.append(message, 'warn') }
+@@ -218,7 +223,7 @@
+   }
+ 
+   async restart(change: () => void | Promise<void> = () => {}): Promise<void> {
+-    await this.backend.stop()
++    await this.stopHost()
+     if (this.closing) return
+     const wasSafe = this.safeMode
+     await change()
+@@ -227,6 +232,54 @@
+       if (wasSafe) this.preferences = new DesktopPreferenceStore(this.options.home, this.preferenceWarning).read()
+     }
+     await this.start()
++  }
++
++  /** Stop a service explicitly; ordinary app close detaches it instead. */
++  async stopHost(): Promise<void> {
++    if (this.teamMode === 'service' && this.teamServiceOptions) {
++      await this.hostProcess?.detach?.()
++      await loadTeamService(this.profiles.directory(this.selected)).stopDesktopTeamService(this.teamServiceOptions)
++    }
++    await this.backend.stop()
++  }
++
++  async changeTeamMode(value: unknown): Promise<boolean> {
++    if (!isTeamMode(value) || this.safeMode || this.recoveryMode || this.closing || !this.teamModeAvailable || !this.hostProcess) throw new Error('Team execution mode is unavailable')
++    if (this.teamModeTransition) throw new Error('A team mode switch is already running')
++    if (value === this.teamMode) return false
++    const profile = this.profiles.directory(this.selected), host = this.hostProcess, api = loadTeamService(profile)
++    const current = await host.controlTeam('status')
++    if (!current.home || !isAbsolute(current.home)) throw new Error('Update DSH ChatChat and restart Desktop before switching modes')
++    const backup = teamBackupDirectory(this.options.home, current.home)
++    const transition = this.teamModeTransition = { id: randomUUID(), target: value, phase: 'draining' } as TeamModeTransition & { drainId?: string; cancelRequested?: boolean }
++    this.options.onChange()
++    try {
++      const drain = await host.controlTeam('drain')
++      transition.drainId = drain.id ?? undefined
++      if (!transition.drainId) throw new Error('The Host omitted its drain identity')
++      if (transition.cancelRequested) { await host.controlTeam('resume', transition.drainId); return false }
++      await host.controlTeam('finish', transition.drainId)
++      transition.phase = 'backup'; this.options.onChange()
++      if (this.teamMode === 'embedded') await host.stop(true)
++      await this.backend.stop()
++      transition.phase = 'backup'; this.options.onChange()
++      await api.backupTeamService({ teamHome: current.home, dshHome: this.options.home, backupDirectory: backup })
++      writeTeamMode(profile, { version: 1, mode: value, home: current.home, backup })
++      transition.phase = 'starting'; this.options.onChange()
++      await this.start()
++      return true
++    } catch (error) {
++      if ((error as { code?: unknown }).code === 'bot/drain-cancelled' || (error instanceof Error && /handover was cancelled/u.test(error.message))) return false
++      this.report(error)
++      throw error
++    } finally { this.teamModeTransition = undefined; this.options.onChange() }
++  }
++
++  async cancelTeamMode(id: unknown): Promise<void> {
++    const transition = this.teamModeTransition
++    if (!transition || transition.id !== id || transition.phase !== 'draining' || !this.hostProcess) throw new Error('This team mode switch cannot be cancelled')
++    if (!transition.drainId) { transition.cancelRequested = true; return }
++    await this.hostProcess.controlTeam('resume', transition.drainId)
+   }
+ 
+   /** Native repair tools target the original Profile; app tools follow the running environment. */
+@@ -335,7 +388,7 @@
+           await lan.setEnabled(previous.browserAccess && previous.networkExposure === 'lan')
+         } catch {
+           // An unacknowledged access policy must never remain publicly reachable.
+-          await this.backend.stop()
++          await this.stopHost()
+         }
+       }
+       throw error
+@@ -343,7 +396,7 @@
+   }
+ 
+   /** The Desktop state without `logs`: only the recovery assistant shows them, so only its window pays for a snapshot. */
+-  state(): Pick<DesktopState, 'selected' | 'profiles' | 'unavailableProfiles' | 'features' | 'preferences' | 'phase' | 'busy' | 'failure' | 'failureStage' | 'failureExit' | 'failureTimeout' | 'portConflict' | 'failureReport' | 'failureContext' | 'actionFailure' | 'safeMode' | 'hostStartupTimeout' | 'home' | 'browserUrl' | 'lan' | 'checkpoint'> {
++  state(): Pick<DesktopState, 'teamMode' | 'teamModeAvailable' | 'teamModeTransition' | 'selected' | 'profiles' | 'unavailableProfiles' | 'features' | 'preferences' | 'phase' | 'busy' | 'failure' | 'failureStage' | 'failureExit' | 'failureTimeout' | 'portConflict' | 'failureReport' | 'failureContext' | 'actionFailure' | 'safeMode' | 'hostStartupTimeout' | 'home' | 'browserUrl' | 'lan' | 'checkpoint'> {
+     let features = { ...DEFAULT_FEATURES }
+     let profiles: string[] = []
+     let checkpoint: DesktopState['checkpoint'] = null
+@@ -359,7 +412,7 @@
+     try { const saved = this.recovery.latest(this.selected); if (saved) checkpoint = { created: saved.created } } catch { /* Recovery remains usable without backups. */ }
+     // The Host's own diagnostic in the frozen context names a port another program holds.
+     const conflict = failureStage === 'host-boot' || failureStage === 'host-runtime' ? portConflict(this.failureContext ?? failure, this.preferences.port) : undefined
+-    return { selected: this.selected, profiles, unavailableProfiles: profiles.filter(name => !this.profiles.selectable(name)), features, preferences: { ...this.preferences }, phase: this.recoveryMode ? 'recovery' : !this.auth && failure ? 'error' : this.backend.state.phase,
++    return { teamMode: this.teamMode, teamModeAvailable: this.teamModeAvailable, ...(this.teamModeTransition ? { teamModeTransition: { id: this.teamModeTransition.id, target: this.teamModeTransition.target, phase: this.teamModeTransition.phase } } : {}), selected: this.selected, profiles, unavailableProfiles: profiles.filter(name => !this.profiles.selectable(name)), features, preferences: { ...this.preferences }, phase: this.recoveryMode ? 'recovery' : !this.auth && failure ? 'error' : this.backend.state.phase,
+       busy: this.busy, failure, ...(failureStage === undefined ? {} : { failureStage }), ...(this.failureExit === undefined ? {} : { failureExit: this.failureExit }),
+       ...(this.failureTimeout === undefined ? {} : { failureTimeout: this.failureTimeout }),
+       ...(conflict === undefined ? {} : { portConflict: conflict }),
+@@ -496,7 +549,7 @@
+    * @param limit - Seconds, or `'none'` to wait for the Host like upstream Desktop.
+    * @returns `expired`, which rejects at the limit and never settles without one, and `settle`, which ends the watch.
+    */
+-  private watchStartup(host: DesktopHostProcess, limit: HostStartupTimeout): { expired: Promise<never>; settle(): void } {
++  private watchStartup(host: TeamHost, limit: HostStartupTimeout): { expired: Promise<never>; settle(): void } {
+     const timers: ReturnType<typeof setTimeout>[] = []
+     let settled = false
+     let withdraw: (() => void) | undefined
+@@ -547,21 +600,38 @@
+     const profile = this.safeMode ? DEFAULT_PROFILE : this.selected
+     const effective = this.safeMode ? { ...SAFE_MODE_PREFERENCES } : this.preferences
+     const addresses = options.addresses()
+-    const token = randomBytes(32).toString('base64url')
++    let token = randomBytes(32).toString('base64url')
+     const lan = new DesktopLanHttpsRuntime({ addresses, requestedPort: effective.lanPort,
+       prepareCertificate: async () => ({ certificate: await options.certificate(addresses) }) })
+     this.lan = lan
+     let stopped = false
+-    const host = new DesktopHostProcess(options.executable, options.root, new NextProfiles(actualHome).directory(profile), undefined,
+-      { ...process.env, DSH_HOME: actualHome, DSH_NEXT_NATIVE_TOKEN: token,
+-        DSH_NEXT_PREFERENCES: JSON.stringify(effective), DSH_NEXT_TRUSTED_HOSTS: JSON.stringify(addresses),
+-        [SYSTEM_PROXY_ENV]: JSON.stringify(options.systemProxy?.() ?? {}),
+-        ...(this.safeMode ? { DSH_TELEMETRY_DISABLED: '1' } : {}) },
+-      onFailure, options.primaryRuntime, undefined, join(options.root, 'lib', 'host.js'), options.onRestart, options.onNotification,
+-      (chunk, stream, pid) => this.diagnostics.hostChunk(chunk, stream, pid), options.onTerminal, options.onPermission, options.onPlatformSession, options.onPlatformLogin,
+-      input => { if (input.event === 'exit') this.diagnostics.hostClosed(input.pid); this.diagnostics.record(input) },
+-      { memory: (usage, pid) => { this.memory.hostMemory(usage, pid) }, exited: (exit, pid) => { this.memory.hostExited(exit, pid) },
+-        ...(this.operationHistory === undefined ? {} : { operation: this.operationHistory.host() }) })
++    const directory = new NextProfiles(actualHome).directory(profile)
++    const choice = readTeamMode(directory)
++    this.teamMode = this.safeMode ? 'embedded' : choice.mode
++    this.teamModeAvailable = false
++    this.teamServiceOptions = undefined
++    const callbacks: TeamHostCallbacks = {
++      onFailure, onRestart: options.onRestart, onNotification: options.onNotification,
++      onLog: (chunk, stream, pid) => this.diagnostics.hostChunk(chunk, stream, pid), onTerminal: options.onTerminal,
++      onPermission: options.onPermission, onPlatformSession: options.onPlatformSession, onPlatformLogin: options.onPlatformLogin,
++      onDiagnostic: input => { if (input.event === 'exit') this.diagnostics.hostClosed(input.pid); this.diagnostics.record(input) },
++      observer: { memory: (usage, pid) => { this.memory.hostMemory(usage, pid) }, exited: (exit, pid) => { this.memory.hostExited(exit, pid) },
++        ...(this.operationHistory === undefined ? {} : { operation: this.operationHistory.host() }) },
++    }
++    const environment = { ...process.env, DSH_HOME: actualHome, DSH_NEXT_NATIVE_TOKEN: token,
++      DSH_NEXT_PREFERENCES: JSON.stringify(effective), DSH_NEXT_TRUSTED_HOSTS: JSON.stringify(addresses),
++      [SYSTEM_PROXY_ENV]: JSON.stringify(options.systemProxy?.() ?? {}), ...(this.safeMode ? { DSH_TELEMETRY_DISABLED: '1' } : {}) }
++    const serviceMode = this.teamMode === 'service'
++    let host: TeamHost
++    if (serviceMode) {
++      this.teamServiceOptions = { profileDirectory: directory, installationAnchor: NEXT_PACKAGE, dshHome: actualHome, teamHome: choice.home,
++        runtimeHome: join(choice.home, 'runtime', 'desktop-host'), desktopModule: join(options.root, 'lib/host-process.js'), runtimeDirectory: options.root,
++        executable: options.executable, primaryRuntime: options.primaryRuntime,
++        environment: Object.fromEntries(Object.entries(environment).filter((pair): pair is [string, string] => pair[1] !== undefined)) }
++      host = loadTeamService(directory).createDesktopServiceClient(this.teamServiceOptions, callbacks)
++    } else host = new DesktopHostProcess(options.executable, options.root, directory, undefined, environment,
++      callbacks.onFailure, options.primaryRuntime, undefined, join(options.root, 'lib', 'host.js'), callbacks.onRestart, callbacks.onNotification,
++      callbacks.onLog, callbacks.onTerminal, callbacks.onPermission, callbacks.onPlatformSession, callbacks.onPlatformLogin, callbacks.onDiagnostic, callbacks.observer)
+     this.hostProcess = host
+     return {
+       start: async (): Promise<void> => {
+@@ -573,9 +643,14 @@
+           const url = new URL(ready.url)
+           if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Next Host must use loopback HTTP')
+           if (!ready.injections) throw new Error('Next Host omitted Web boot injections')
++          token = ready.nativeToken ?? token
+           const cookie = await authenticateWebHost(ready.url, token)
+           if (stopped) { started(); return }
+           this.auth = { url: ready.url, cookie, token, injections: ready.injections }
++          if (!this.safeMode && ready.teamHandover) {
++            try { loadTeamService(directory); const status = await host.controlTeam('status'); this.teamModeAvailable = !!status.home && isAbsolute(status.home) }
++            catch { this.teamModeAvailable = false }
++          }
+           lan.attach(Number(url.port))
+           if (effective.browserAccess && effective.networkExposure === 'lan') {
+             const edge = await lan.setEnabled(true)
+@@ -598,7 +673,7 @@
+         const edgeStopped = this.diagnostics.operation('desktop', 'lan.stop')
+         try { await lan.stop(); edgeStopped() } catch (error) { edgeStopped(error); throw error }
+         const hostStopped = this.diagnostics.operation('desktop', 'host.stop')
+-        try { await host.stop(); hostStopped() } catch (error) { hostStopped(error); throw error }
++        try { if (serviceMode && host.detach) await host.detach(); else await host.stop(); hostStopped() } catch (error) { hostStopped(error); throw error }
+         if (this.hostProcess === host) this.hostProcess = undefined
+         if (this.lan === lan) this.lan = undefined
+       },
+diff --git a/dsh-desktop-next/src/host-process.ts b/dsh-desktop-next/src/host-process.ts
+--- a/dsh-desktop-next/src/host-process.ts
++++ b/dsh-desktop-next/src/host-process.ts
+@@ -1,5 +1,7 @@
++export { isOperationEvidence } from './upstream-family.ts'
+ /** Electron Node-mode child lifecycle for the shared Web application. */
+ 
++import { isTeamHandoverStatus, type TeamHandoverAction, type TeamHandoverStatus, type TeamHandoverReply } from './team-handover.ts'
+ import type { LogInput } from './log-record.ts'
+ import { spawn, type ChildProcess } from 'node:child_process'
+ import { join } from 'node:path'
+@@ -19,6 +21,7 @@
+   readonly type: 'ready'
+   readonly url: string
+   readonly injections?: readonly unknown[] | undefined
++  readonly teamHandover?: boolean
+ }
+ 
+ interface FatalEvent {
+@@ -67,7 +70,7 @@
+   readonly error?: string
+ }
+ 
+-type DesktopHostEvent = ReadyEvent | FatalEvent | PlatformSessionEvent | PlatformLoginEvent | InjectionsEvent | StartupEntriesEvent | ({ readonly type: 'memory' } & HostMemoryUsage) | { type: 'permission'; requestId: number; action: DesktopPermissionAction; permission: DesktopPermission } | { type: 'logging-config'; requestId: number; error?: string } | { type: 'browser-access'; requestId: number; error?: string } | { type: 'notification'; notification: DesktopNotification } | { readonly type: 'shutdown-complete' } | { readonly type: 'desktop-action'; readonly action: 'restart' | 'terminal' } | {
++type DesktopHostEvent = TeamHandoverReply | ReadyEvent | FatalEvent | PlatformSessionEvent | PlatformLoginEvent | InjectionsEvent | StartupEntriesEvent | ({ readonly type: 'memory' } & HostMemoryUsage) | { type: 'permission'; requestId: number; action: DesktopPermissionAction; permission: DesktopPermission } | { type: 'logging-config'; requestId: number; error?: string } | { type: 'browser-access'; requestId: number; error?: string } | { type: 'notification'; notification: DesktopNotification } | { readonly type: 'shutdown-complete' } | { readonly type: 'desktop-action'; readonly action: 'restart' | 'terminal' } | {
+   readonly type: 'update-tasks'
+   readonly requestId: number
+   readonly active: boolean
+@@ -84,12 +87,16 @@
+   if (typeof message !== 'object' || message === null || !('type' in message)) return false
+   const candidate = message as Record<string, unknown>
+   switch (candidate.type) {
++    case 'team-handover':
++      return Number.isSafeInteger(candidate.requestId) && (candidate.requestId as number) > 0
++        && (candidate.code === undefined || typeof candidate.code === 'string')
++        && (typeof candidate.error === 'string' || isTeamHandoverStatus(candidate.status))
+     case 'shutdown-complete':
+       return true
+     case 'memory':
+       return isHostMemoryUsage(candidate)
+     case 'ready':
+-      return typeof candidate.url === 'string'
++      return (candidate.teamHandover === undefined || typeof candidate.teamHandover === 'boolean') && typeof candidate.url === 'string'
+     case 'platform-session': {
+       const session = candidate.session
+       if (session === null) return true
+@@ -155,6 +162,8 @@
+ 
+ /** Browser authentication URL reported by the running Web application. */
+ export interface DesktopHostReady {
++  readonly nativeToken?: string
++  readonly teamHandover?: boolean
+   readonly url: string
+   readonly injections?: readonly unknown[] | undefined
+ }
+@@ -273,6 +282,8 @@
+   private stopping = false
+   private shutdownCompleted = false
+   private nextControlId = 1
++  private teamHandover = false
++  private readonly teamRequests = new Map<number, { resolve: (value: TeamHandoverStatus) => void; reject: (error: Error) => void }>()
+   private readonly taskQueries = new Map<number, { resolve: (active: boolean) => void; reject: (error: Error) => void }>()
+   private readonly accessRequests = new Map<number, { resolve: () => void; reject: (error: Error) => void }>()
+   private readonly loggingRequests = new Map<number, { resolve: () => void; reject: (error: Error) => void }>()
+@@ -364,7 +375,15 @@
+         return
+       }
+       this.diagnostic({ source: 'host.ipc', event: 'received', developer: true, pid: child.pid, fields: { type: message.type, ...('requestId' in message ? { requestId: message.requestId } : {}) } })
+-      if (message.type === 'ready') this.readyResolve({ url: message.url, injections: message.injections })
++      if (message.type === 'ready') {
++        this.teamHandover = message.teamHandover === true
++        this.readyResolve({ url: message.url, injections: message.injections, ...(this.teamHandover ? { teamHandover: true } : {}) })
++      }
++      else if (message.type === 'team-handover') {
++        const request = this.teamRequests.get(message.requestId)
++        if (message.error !== undefined) request?.reject(Object.assign(new Error(message.error), { code: message.code }))
++        else if (message.status !== undefined) request?.resolve(message.status)
++      }
+       else if (message.type === 'platform-session') {
+         // A stopping or failed Host may only withdraw its grant; stop() and fail() already did.
+         if (message.session === null || (!this.stopping && !this.failureReported)) this.onPlatformSession?.(message.session)
+@@ -447,6 +466,9 @@
+     return this.readyPromise
+   }
+ 
++  /** The native child this instance actually owns. */
++  get pid(): number | undefined { return this.child?.pid }
++
+   private diagnostic(input: LogInput): void { try { this.onDiagnostic?.(input) } catch { /* Observational only. */ } }
+ 
+   private controlOperation(type: string, requestId: number): (error?: unknown) => void {
+@@ -532,6 +554,24 @@
+         child.send({ type: 'startup-entries', requestId }, error => { if (error !== null) reject(error) })
+       }).catch(error => { end(error); throw error })
+     } finally { end(); clearTimeout(timer); this.startupQueries.delete(requestId) }
++  }
++
++  /** Call the installed ChatChat lifecycle over the existing private IPC. */
++  async controlTeam(action: TeamHandoverAction, drainId?: string): Promise<TeamHandoverStatus> {
++    const child = this.child
++    if (!child?.connected || this.stopping || this.failureReported) throw new Error('Next Host is unavailable')
++    if (!this.teamHandover) throw new Error('This Host does not provide ChatChat handover protocol 1')
++    const requestId = this.nextControlId++
++    const end = this.controlOperation('team-handover', requestId)
++    let timer: ReturnType<typeof setTimeout> | undefined
++    try {
++      return await new Promise<TeamHandoverStatus>((resolve, reject) => {
++        this.teamRequests.set(requestId, { resolve, reject })
++        // Finishing can wait for an approval; a separate resume request remains available.
++        if (action !== 'finish') timer = setTimeout(() => reject(new Error('Team handover control timed out')), 10_000)
++        child.send({ type: 'team-handover', requestId, action, drainId }, error => { if (error !== null) reject(error) })
++      }).catch(error => { end(error); throw error })
++    } finally { end(); clearTimeout(timer); this.teamRequests.delete(requestId) }
+   }
+ 
+   /**
+@@ -594,6 +634,8 @@
+   private fail(error: Error): void {
+     this.onPlatformSession?.(null)
+     this.readyReject(error)
++    for (const request of this.teamRequests.values()) request.reject(error)
++    this.teamRequests.clear()
+     for (const query of this.taskQueries.values()) query.reject(error)
+     this.taskQueries.clear()
+     for (const request of this.accessRequests.values()) request.reject(error)
+diff --git a/dsh-desktop-next/src/host/index.ts b/dsh-desktop-next/src/host/index.ts
+--- a/dsh-desktop-next/src/host/index.ts
++++ b/dsh-desktop-next/src/host/index.ts
+@@ -28,6 +28,7 @@
+ import { resolveOfficeConfig } from './office.ts'
+ import { PluginSummary, recordSkippedBundles } from './plugin-summary.ts'
+ import { readStartupEntries } from './startup-entries.ts'
++import { receiveTeamHandover } from '../team-handover.ts'
+ 
+ export async function main(): Promise<void> {
+   // The Host lists and reads user workspaces; see asar-archive-policy.ts.
+@@ -118,6 +119,10 @@
+   })()
+   process.on('message', (value: unknown) => {
+     if (dragResources?.receive(value) === true) return
++    if (value && typeof value === 'object' && 'type' in value && value.type === 'team-handover') {
++      void application.then(({ ctx }) => receiveTeamHandover(value, () => ctx.get('chatchatHandover'), () => ctx.fiber.dispose(), send)).catch(fatal)
++      return
++    }
+     if (typeof value === 'object' && value !== null && 'type' in value && value.type === 'logging-config') {
+       const request = value as { requestId?: unknown; developerLogging?: unknown; logLevel?: unknown }
+       if (!Number.isSafeInteger(request.requestId) || typeof request.developerLogging !== 'boolean' || !['debug', 'info', 'warn', 'error'].includes(String(request.logLevel))) return
+@@ -173,7 +178,7 @@
+   }
+   hostLog({ source: 'host', event: 'process.ready' })
+   await send({ type: 'ready', url: ctx.connection.authenticatedUrl(`http://127.0.0.1:${ctx.webServer.port}`),
+-    injections: webIndexInjections(ctx) })
++    injections: webIndexInjections(ctx), teamHandover: true })
+   auditHostPlugins(ctx)
+   // Whatever the logging setting: which enabled plugins failed, never loaded or still wait, now and after each change.
+   const plugins = new PluginSummary(hostLog)
+diff --git a/dsh-desktop-next/src/main.ts b/dsh-desktop-next/src/main.ts
+--- a/dsh-desktop-next/src/main.ts
++++ b/dsh-desktop-next/src/main.ts
+@@ -3,7 +3,7 @@
+ import { spawn } from 'node:child_process'
+ import { randomUUID } from 'node:crypto'
+ import { readFileSync, rmSync } from 'node:fs'
+-import { access, writeFile } from 'node:fs/promises'
++import { access, realpath, writeFile } from 'node:fs/promises'
+ import { createRequire } from 'node:module'
+ import { freemem, totalmem } from 'node:os'
+ import { dirname, isAbsolute, join, resolve } from 'node:path'
+@@ -19,6 +19,7 @@
+ import { preferredDesktopLocale, resolveDesktopLocale, roleApplicationMenuTemplate } from './menu-locale.ts'
+ import { NativeLocaleStore } from './native-locale.ts'
+ import { NextDesktopRuntime } from './desktop-runtime.ts'
++import { loadTeamService } from './team-mode.ts'
+ import { probeSystemProxy, type DesktopSystemProxyProbe } from './system-proxy.ts'
+ import { readSystemProxyConfiguration } from './system-proxy-configuration.ts'
+ import { resolveDesktopShellEnvironment, type DesktopShellEnvironmentResolution } from './shell-environment.ts'
+@@ -563,7 +564,7 @@
+     mainWindow = undefined
+     replacingWindow = true
+     try { previousMain?.destroy() } finally { replacingWindow = false }
+-    const stopping = runtime.backend.stop().finally(() => {
++    const stopping = runtime.stopHost().finally(() => {
+       if (recoveryStopping === stopping) recoveryStopping = undefined
+     })
+     recoveryStopping = stopping
+@@ -831,6 +832,7 @@
+     }
+     return
+   }
++  if (type === 'team-mode-cancel') { await runtime.cancelTeamMode(input.id); return }
+   if (runtime.busy || quitting) throw new Error(t('另一项操作正在进行，请稍候。', 'Another operation is in progress.'))
+   runtime.busy = true; native.refresh()
+   try {
+@@ -903,6 +905,7 @@
+     if (type === 'open-profile') { await openPath(runtime.profiles.directory(runtime.selected)); return }
+     if (type === 'open-logs') { runtime.diagnostics.flush(true); await openPath(dirname(runtime.diagnostics.file)); return }
+     if (type === 'open-backups') { privateDirectory(runtime.recovery.directory); await openPath(runtime.recovery.directory); return }
++    if (type === 'restore-team-backup') { await restoreTeamBackupCopy(); return }
+     if (type === 'change-data-directory' || type === 'backup-data-directory') {
+       if (runtime.safeMode || runtime.recoveryMode) throw new Error(t('安全模式和恢复模式下请使用恢复助手。', 'In Safe Mode or recovery mode, use the recovery assistant.'))
+       if (type === 'change-data-directory') await changeDataDirectory(false)
+@@ -944,6 +947,12 @@
+       if (type === 'diagnostics') diagnosticsFile = result.filePath
+       return
+     }
++    if (type === 'team-mode') {
++      rendererRecovery?.stop()
++      const changed = await runtime.changeTeamMode(input.mode)
++      if (changed && mainWindow && runtime.backend.state.phase === 'ready') await reloadMain()
++      return
++    }
+     if (type === 'preferences') {
+       if (runtime.safeMode) throw new Error(t('安全模式使用固定的桌面设置。', 'Safe Mode uses fixed desktop settings.'))
+       const preferences = parsePreferences(input.preferences)
+@@ -992,7 +1001,7 @@
+       if (type === 'safe-mode' && runtime.safeMode) return
+       rendererRecovery?.stop()
+       await recoveryStopping
+-      await runtime.backend.stop()
++      await runtime.stopHost()
+       relaunch = relaunchArguments(process.argv.slice(1), false, type === 'safe-mode')
+       app.quit()
+       return
+@@ -1004,7 +1013,7 @@
+     if (type === 'recover') {
+       // Repair resets what Desktop setup chose, so the relaunched app runs setup before its Host starts;
+       // the official onboarding follows, as its saved progress was in the Profile patch.
+-      await runtime.backend.stop()
++      await runtime.stopHost()
+       const backup = await runtime.profiles.recover(next)
+       runtime.diagnostics.append(`Repaired Profile ${next}; its previous configuration is in ${backup}`)
+       await announceRepair(backup)
+@@ -1018,7 +1027,7 @@
+       if (features) runtime.profiles.setFeatures(next, features)
+     }
+     if (runtime.safeMode) {
+-      await runtime.backend.stop()
++      await runtime.stopHost()
+       await change()
+       relaunch = relaunchArguments(process.argv.slice(1), false, type === 'restart')
+       app.quit()
+@@ -1029,7 +1038,7 @@
+     if (!runtime.safeMode && mainWindow) shellWindow?.close()
+   } catch (error) {
+     // A refused directory or a full disk is shown where the user acted; it is not a Host failure.
+-    if (['recovery-action', 'change-data-directory', 'backup-data-directory'].includes(type) || onboarding && (type === 'onboarding-complete' || type === 'onboarding-skip')) runtime.diagnostics.append(String(error), 'error')
++    if (['recovery-action', 'change-data-directory', 'backup-data-directory', 'restore-team-backup'].includes(type) || onboarding && (type === 'onboarding-complete' || type === 'onboarding-skip')) runtime.diagnostics.append(String(error), 'error')
+     else runtime.report(error)
+     throw error
+   } finally { runtime.busy = false; native.refresh() }
+@@ -1129,7 +1138,7 @@
+       undo ? t(`修复时间：${checkpoint.created}。当前配置会先备份，然后恢复修复前的配置并安装所需插件依赖；导致故障的插件可能随之恢复。共享数据不会回滚。`, `Repaired: ${checkpoint.created}. Current configuration will be backed up, then the configuration from before the repair and its required plugin dependencies will be restored; a plugin that caused the failure may return with it. Shared data is not rolled back.`)
+         : t(`备份时间：${checkpoint.created}。当前配置会先备份，然后恢复配置并安装所需插件依赖。共享数据不会回滚。`, `Saved: ${checkpoint.created}. Current configuration will be backed up, then the saved configuration and required plugin dependencies will be restored. Shared data is not rolled back.`))) return
+     await recoveryStopping
+-    if (!runtime.safeMode) await runtime.backend.stop()
++    if (!runtime.safeMode) await runtime.stopHost()
+     await restoreCheckpoint(checkpoint.id)
+     return
+   }
+@@ -1139,7 +1148,7 @@
+     if (!bundle || bundle.toggle !== (enable ? 'enable' : 'disable')
+       || !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(bundle.packageName)) throw new Error('This plugin cannot be changed')
+     await recoveryStopping
+-    if (!runtime.safeMode) await runtime.backend.stop()
++    if (!runtime.safeMode) await runtime.stopHost()
+     await runtime.recovery.setBundleSelected(runtime.selected, bundle.packageName, enable)
+     recoveryNotice = { tone: 'success', title: bundle.packageName, body: enable
+       ? t('插件已重新启用。请点击“退出并重启”使其生效。', 'The plugin is enabled again. Choose “Quit and restart” to apply it.')
+@@ -1153,7 +1162,7 @@
+     if (!await confirmed(t(`卸载插件「${bundle.packageName}」？`, `Uninstall “${bundle.packageName}”?`),
+       t('先备份当前 Profile 配置，然后卸载所选插件。', 'Back up the Profile configuration, then uninstall the selected plugin.'))) return
+     await recoveryStopping
+-    if (!runtime.safeMode) await runtime.backend.stop()
++    if (!runtime.safeMode) await runtime.stopHost()
+     runtime.recovery.backup(runtime.selected, 'before-plugin-uninstall')
+     await runRecoveryPlugin(['remove', bundle.packageName])
+     return
+@@ -1166,7 +1175,7 @@
+     if (!await confirmed(t('重置当前数据目录并重启？', 'Reset the current data directory and restart?'),
+       t('Profile、会话、设置和凭据将移入 recovery 备份目录，应用将重新初始化。', 'Profiles, sessions, settings and credentials will move to a recovery backup. The app will initialize again.'))) return
+     await recoveryStopping
+-    await runtime.backend.stop()
++    await runtime.stopHost()
+     runtime.diagnostics.flush()
+     runtime.recovery.factoryReset()
+     relaunch = relaunchArguments(process.argv.slice(1), false, false)
+@@ -1264,6 +1273,39 @@
+   rememberLaunchDirectory(destination)
+   relaunch = relaunchArguments(process.argv.slice(1), false, false)
+   app.quit()
++}
++
++/** Publish an offline data copy only; adopting it or starting its saved work is a separate action. */
++async function restoreTeamBackupCopy(): Promise<void> {
++  let api: ReturnType<typeof loadTeamService>
++  const upgrade = t('请安装或更新 DSH ChatChat 至支持离线备份恢复的版本，然后重试。', 'Install or update DSH ChatChat to a version supporting offline backup restore, then try again.')
++  try { api = loadTeamService(runtime.profiles.directory(runtime.selected)) } catch (error) { throw new Error(upgrade, { cause: error }) }
++  if (typeof api.verifyTeamBackup !== 'function' || typeof api.restoreTeamBackup !== 'function') throw new Error(upgrade)
++  const owner = raiseDialogOwner()
++  const sourceOptions: OpenDialogOptions = { title: t('选择 ChatChat 备份目录', 'Choose a ChatChat backup directory'), properties: ['openDirectory'] }
++  const source = await (owner === undefined ? dialog.showOpenDialog(sourceOptions) : dialog.showOpenDialog(owner, sourceOptions))
++  const backupDirectory = source.canceled ? undefined : source.filePaths[0]
++  if (!backupDirectory || !isAbsolute(backupDirectory) || quitting) return
++  await api.verifyTeamBackup(backupDirectory)
++  if (quitting) return
++  const targetOptions: OpenDialogOptions = { title: t('选择恢复副本的保存位置', 'Choose where to save the restored copy'), properties: ['openDirectory', 'createDirectory'] }
++  const target = await (owner === undefined ? dialog.showOpenDialog(targetOptions) : dialog.showOpenDialog(owner, targetOptions))
++  const parent = target.canceled ? undefined : target.filePaths[0]
++  if (!parent || !isAbsolute(parent) || quitting) return
++  const destination = join(await realpath(parent), `chatchat-restored-${randomUUID()}`)
++  try { assertBackupLocation(await realpath(home), destination) } catch { throw new Error(t('请选择当前数据目录以外的位置。', 'Choose a location outside the current data directory.')) }
++  if (refusedProgramDirectoryOverlap('data', destination, program)) throw new Error(t('请选择应用安装目录以外的位置。', 'Choose a location outside the application directory.'))
++  if (!await confirmed(t('从 ChatChat 备份恢复副本？', 'Restore a ChatChat backup copy?'),
++    t(`备份：${backupDirectory}\n副本：${destination}\n包含团队凭据、会话及备份中已有的附件，不含 Profile 配置、外部 CLI 环境或工作区文件。不自动切换数据目录，也不自动启动 Host；手动启动后，原任务可能继续运行。新路径需要重新配对。`,
++      `Backup: ${backupDirectory}\nCopy: ${destination}\nIncludes team credentials, sessions and attachments present in the backup. Profile configuration, external CLI environments and workspace files are not included. Does not switch data directories or start a Host. Saved tasks may continue after a manual start. The new path requires pairing again.`))) return
++  if (quitting) return
++  const result = await api.restoreTeamBackup({ backupDirectory, restoreDirectory: destination })
++  if (quitting) return
++  const done = raiseDialogOwner()
++  const notice = { type: 'info' as const, title: 'DSH NEXT', message: t('ChatChat 恢复副本已保存', 'ChatChat restored copy saved'), detail: result.directory,
++    buttons: [t('在文件夹中显示', 'Show in folder'), t('完成', 'Done')], defaultId: 1, cancelId: 1, noLink: true }
++  const answer = await (done === undefined ? dialog.showMessageBox(notice) : dialog.showMessageBox(done, notice))
++  if (answer.response === 0 && !quitting) shell.showItemInFolder(result.directory)
+ }
+ 
+ /** Copy the data directory while the Host is stopped; the Host starts again even when copying fails. */
+diff --git a/dsh-desktop-next/src/team-handover.ts b/dsh-desktop-next/src/team-handover.ts
+new file mode 100644
+--- /dev/null
++++ b/dsh-desktop-next/src/team-handover.ts
+@@ -0,0 +1,57 @@
++/** Optional ChatChat lifecycle control over the existing private Host IPC. */
++export type TeamHandoverAction = 'status' | 'drain' | 'resume' | 'finish'
++export interface TeamHandoverStatus {
++  readonly home?: string
++  readonly phase: 'accepting' | 'draining' | 'closing' | 'closed' | 'failed'
++  readonly id: string | null
++  readonly admissions: number
++  readonly agents: number
++  readonly resources: readonly unknown[]
++}
++interface TeamHandoverPort {
++  readonly protocolVersion: 1
++  status(): TeamHandoverStatus
++  begin(): TeamHandoverStatus
++  resume(id: string): TeamHandoverStatus
++  finish(id: string, close: () => Promise<void>): Promise<TeamHandoverStatus>
++}
++export interface TeamHandoverReply {
++  readonly type: 'team-handover'
++  readonly requestId: number
++  readonly status?: TeamHandoverStatus
++  readonly error?: string
++  readonly code?: string
++}
++export function hasTeamHandover(value: unknown): value is TeamHandoverPort {
++  if (!value || typeof value !== 'object') return false
++  const port = value as Partial<TeamHandoverPort>
++  return port.protocolVersion === 1 && ['status', 'begin', 'resume', 'finish'].every(key => typeof port[key as keyof TeamHandoverPort] === 'function')
++}
++export function isTeamHandoverStatus(value: unknown): value is TeamHandoverStatus {
++  if (!value || typeof value !== 'object') return false
++  const status = value as Partial<TeamHandoverStatus>
++  return (status.home === undefined || typeof status.home === 'string') && typeof status.phase === 'string' && ['accepting', 'draining', 'closing', 'closed', 'failed'].includes(status.phase)
++    && (status.id === null || (typeof status.id === 'string' && status.id.length > 0 && status.id.length <= 128))
++    && Number.isSafeInteger(status.admissions) && status.admissions! >= 0
++    && Number.isSafeInteger(status.agents) && status.agents! >= 0 && Array.isArray(status.resources)
++}
++export async function receiveTeamHandover(value: unknown, portOf: () => unknown, close: () => Promise<void>, send: (reply: TeamHandoverReply) => Promise<void>): Promise<boolean> {
++  if (!value || typeof value !== 'object' || !('type' in value) || value.type !== 'team-handover') return false
++  const request = value as { requestId?: unknown; action?: unknown; drainId?: unknown }
++  if (!Number.isSafeInteger(request.requestId) || (request.requestId as number) <= 0) return true
++  const requestId = request.requestId as number
++  try {
++    if (typeof request.action !== 'string' || !['status', 'drain', 'resume', 'finish'].includes(request.action)) throw new Error('Invalid team handover action')
++    if ((request.action === 'resume' || request.action === 'finish') && (typeof request.drainId !== 'string' || request.drainId.length === 0 || request.drainId.length > 128)) throw new Error('A drain identity is required')
++    const port = portOf()
++    if (!hasTeamHandover(port)) throw Object.assign(new Error('This Host does not provide ChatChat handover protocol 1'), { code: 'bot/unavailable' })
++    const status = request.action === 'status' ? port.status() : request.action === 'drain' ? port.begin()
++      : request.action === 'resume' ? port.resume(request.drainId as string) : await port.finish(request.drainId as string, close)
++    if (!isTeamHandoverStatus(status)) throw new Error('Invalid team handover status')
++    await send({ type: 'team-handover', requestId, status })
++  } catch (error) {
++    const failure = error as { message?: string; code?: unknown }
++    await send({ type: 'team-handover', requestId, error: failure.message ?? String(error), ...(typeof failure.code === 'string' ? { code: failure.code } : {}) })
++  }
++  return true
++}
+diff --git a/dsh-desktop-next/src/team-mode.ts b/dsh-desktop-next/src/team-mode.ts
+new file mode 100644
+--- /dev/null
++++ b/dsh-desktop-next/src/team-mode.ts
+@@ -0,0 +1,61 @@
++/** Per-Profile execution choice; older Desktop releases ignore this separate file. */
++import { createRequire } from 'node:module'
++import { randomUUID } from 'node:crypto'
++import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
++import { atomicJson, readPrivateFile } from './private-files.ts'
++import type { DesktopHostProcess } from './host-process.ts'
++
++export type TeamMode = 'embedded' | 'service'
++export interface TeamModeChoice { version: 1; mode: TeamMode; home: string; backup?: string }
++export interface TeamModeTransition { id: string; target: TeamMode; phase: 'draining' | 'backup' | 'starting' }
++export type TeamHost = Pick<DesktopHostProcess, 'start' | 'stop' | 'startupEntries' | 'collectInjections' | 'setLogging' | 'setBrowserAccess' | 'updateTasks' | 'controlTeam' | 'pid'> & {
++  readonly dragResources?: Pick<NonNullable<DesktopHostProcess['dragResources']>, 'resolve'>
++  detach?(): Promise<void>
++}
++type NativeArguments = ConstructorParameters<typeof DesktopHostProcess>
++export interface TeamHostCallbacks {
++  onFailure?: NativeArguments[5]; onRestart?: NativeArguments[9]; onNotification?: NativeArguments[10]; onLog?: NativeArguments[11]
++  onTerminal?: NativeArguments[12]; onPermission?: NativeArguments[13]; onPlatformSession?: NativeArguments[14]; onPlatformLogin?: NativeArguments[15]
++  onDiagnostic?: NativeArguments[16]; observer?: NativeArguments[17]
++}
++export interface DesktopTeamService {
++  verifyTeamBackup?(directory: string): Promise<unknown>
++  restoreTeamBackup?(options: { backupDirectory: string; restoreDirectory: string }): Promise<{ directory: string; teamHome: string; dshHome: string }>
++  createDesktopServiceClient(options: Record<string, unknown>, callbacks: TeamHostCallbacks): TeamHost
++  stopDesktopTeamService(options: Record<string, unknown>): Promise<void>
++  backupTeamService(options: { teamHome: string; dshHome: string; backupDirectory: string }): Promise<unknown>
++}
++export function isTeamMode(value: unknown): value is TeamMode { return value === 'embedded' || value === 'service' }
++export function readTeamMode(profile: string): TeamModeChoice {
++  const text = readPrivateFile(join(profile, 'desktop-team-mode.json'))
++  if (text === undefined) return { version: 1, mode: 'embedded', home: '' }
++  const value = JSON.parse(text) as Partial<TeamModeChoice> | null
++  if (!value || value.version !== 1 || !isTeamMode(value.mode) || typeof value.home !== 'string'
++    || (value.mode === 'service' && !isAbsolute(value.home))) throw new Error('Invalid Desktop team execution configuration')
++  return value as TeamModeChoice
++}
++export function writeTeamMode(profile: string, choice: TeamModeChoice): void {
++  if (!isTeamMode(choice.mode) || choice.version !== 1 || typeof choice.home !== 'string' || !isAbsolute(choice.home)) throw new Error('Invalid Desktop team execution choice')
++  atomicJson(join(profile, 'desktop-team-mode.json'), { ...readTeamMode(profile), ...choice })
++}
++export function loadTeamService(profile: string): DesktopTeamService {
++  const api = createRequire(join(profile, 'package.json'))('dsh-chatchat/service') as Partial<DesktopTeamService>
++  if (typeof api.createDesktopServiceClient !== 'function' || typeof api.backupTeamService !== 'function' || typeof api.stopDesktopTeamService !== 'function') throw new Error('Update DSH ChatChat and restart Desktop to use the team service')
++  return api as DesktopTeamService
++}
++
++
++/** Keep snapshots outside both sources, including a custom team home above DSH_HOME. */
++export function teamBackupDirectory(dshHome: string, teamHome: string): string {
++  let parent = dirname(dshHome)
++  const containsParent = (source: string): boolean => {
++    const path = relative(source, parent)
++    return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`))
++  }
++  while ([dshHome, teamHome].some(containsParent)) {
++    const next = dirname(parent)
++    if (next === parent) throw new Error('A team home at the filesystem root requires an external backup destination')
++    parent = next
++  }
++  return join(parent, `${basename(dshHome)}-team-mode-${Date.now()}-${randomUUID()}`)
++}
+diff --git a/dsh-desktop-next/tests/main-lifecycle.spec.ts b/dsh-desktop-next/tests/main-lifecycle.spec.ts
+--- a/dsh-desktop-next/tests/main-lifecycle.spec.ts
++++ b/dsh-desktop-next/tests/main-lifecycle.spec.ts
+@@ -18,6 +18,8 @@
+   terminalTarget: vi.fn(), openTerminal: vi.fn(), popup: vi.fn(), registerSchemes: vi.fn(),
+   crashStart: vi.fn(), memory: { start: vi.fn(), stop: vi.fn(), settle: vi.fn(), incident: vi.fn(), hostMemory: vi.fn(), hostExited: vi.fn() },
+   stop: vi.fn(async () => {}),
++  teamService: vi.fn(),
++  changeTeamMode: vi.fn(async (_mode: unknown): Promise<boolean> => true), cancelTeamMode: vi.fn(async (_id: unknown) => {}),
+   close: vi.fn(async () => {}), start: vi.fn(async () => {}), preferences: { closeToTray: true, browserAccess: false, networkExposure: 'loopback' as 'loopback' | 'lan' },
+   phase: 'ready' as 'ready' | 'error',
+   needsOnboarding: false, corruptProfile: false, restart: vi.fn(), hostReady: false,
+@@ -35,6 +37,7 @@
+   elevation: undefined as import('../src/windows-elevation.ts').WindowsElevation | undefined,
+ }))
+ // Token queries and the de-elevated restart are Win32 calls; the lifecycle only sees their results.
++vi.mock('../src/team-mode.ts', async original => ({ ...await original<typeof import('../src/team-mode.ts')>(), loadTeamService: fixture.teamService }))
+ vi.mock('../src/windows-elevation.ts', async importOriginal => ({
+   ...await importOriginal<typeof import('../src/windows-elevation.ts')>(),
+   deElevateAtStartup: () => fixture.startupElevation,
+@@ -53,6 +56,9 @@
+   selected = 'desktop'
+   safeMode = false
+   recoveryMode = false
++  stopHost = fixture.stop
++  changeTeamMode = fixture.changeTeamMode
++  cancelTeamMode = fixture.cancelTeamMode
+   backend = { stop: fixture.stop, get host() { return fixture.hostReady ? {} : undefined }, get state() { return { phase: fixture.phase } } }
+   startup = Promise.resolve()
+   get auth() { return fixture.hostReady ? { url: 'http://127.0.0.1:1234/' } : undefined }
+@@ -195,6 +201,8 @@
+   fixture.saveAppIcon.mockReset(); fixture.dockIcon.mockReset()
+   fixture.terminalTarget.mockReset(); fixture.openTerminal.mockClear(); fixture.popup.mockClear(); fixture.registerSchemes.mockClear()
+   fixture.crashStart.mockReset(); for (const action of Object.values(fixture.memory)) action.mockReset()
++  fixture.teamService.mockReset()
++  fixture.changeTeamMode.mockReset().mockResolvedValue(true); fixture.cancelTeamMode.mockReset().mockResolvedValue(undefined)
+   fixture.stop.mockReset().mockResolvedValue(undefined); fixture.start.mockClear(); fixture.close.mockReset().mockResolvedValue(undefined)
+   fixture.startupElevation = { relaunched: false, state: {} }; fixture.elevation = undefined
+   const { app, autoUpdater, dialog, nativeTheme, shell } = await import('electron')
+@@ -719,6 +727,7 @@
+     }))
+     const gpu = { type: 'GPU', reason: 'launch-failed', exitCode: 18 }
+     // Other platforms and other children keep Chromium's own handling.
++    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+     app.emit('child-process-gone', {}, gpu)
+     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+     app.emit('child-process-gone', {}, { type: 'Utility', reason: 'launch-failed', exitCode: 18, serviceName: 'audio.mojom.AudioService' })
+@@ -2265,3 +2274,147 @@
+     expect(existsSync(join(fixture.locationRoot, 'desktop-next-last-home.json'))).toBe(false)
+   } finally { process.argv.splice(0, process.argv.length, ...argv); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }) }
+ })
++
++
++it('allows cancelling a busy team-mode switch without reloading the Native composer', async () => {
++  const home = mkdtempSync(join(tmpdir(), 'next-team-mode-cancel-'))
++  vi.stubEnv('DSH_DESKTOP_NEXT_HOME', home)
++  let finish!: (changed: boolean) => void
++  fixture.changeTeamMode.mockImplementation(() => new Promise(resolve => { finish = resolve }))
++  fixture.cancelTeamMode.mockImplementation(async () => { finish(false) })
++  try {
++    await import('../src/main.ts')
++    await vi.waitFor(() => expect(fixture.windows).toHaveLength(1))
++    const window = fixture.windows[0], before = window.loadedUrls.length
++    const sender = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
++    const command = fixture.handlers.get('dsh-next:command')!
++    const switching = command(sender, { type: 'team-mode', mode: 'service' })
++    await vi.waitFor(() => expect(fixture.changeTeamMode).toHaveBeenCalledExactlyOnceWith('service'))
++    await command(sender, { type: 'team-mode-cancel', id: 'fixture-transition' })
++    await switching
++    expect(fixture.cancelTeamMode).toHaveBeenCalledExactlyOnceWith('fixture-transition')
++    expect(window.loadedUrls).toHaveLength(before)
++    expect(fixture.report).not.toHaveBeenCalled()
++  } finally { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }) }
++})
++it('reloads the existing Native document after a completed team-mode handover', async () => {
++  const home = mkdtempSync(join(tmpdir(), 'next-team-mode-complete-'))
++  vi.stubEnv('DSH_DESKTOP_NEXT_HOME', home)
++  try {
++    await import('../src/main.ts')
++    await vi.waitFor(() => expect(fixture.windows).toHaveLength(1))
++    const window = fixture.windows[0], before = window.loadedUrls.length
++    const sender = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
++    await fixture.handlers.get('dsh-next:command')!(sender, { type: 'team-mode', mode: 'service' })
++    expect(window.loadedUrls).toHaveLength(before + 1)
++    expect(fixture.windows).toHaveLength(1)
++  } finally { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }) }
++})
++
++
++async function teamRestoreFixture(run: (value: { home: string; backup: string; parent: string; window: any; invoke: (value: unknown) => Promise<unknown>; api: { verifyTeamBackup: ReturnType<typeof vi.fn>; restoreTeamBackup: ReturnType<typeof vi.fn> } }) => Promise<void>): Promise<void> {
++  const root = mkdtempSync(join(tmpdir(), 'next-offline-team-restore-'))
++  const home = join(root, 'home'), backup = join(root, 'backup'), parent = join(root, 'copies')
++  mkdirSync(backup); mkdirSync(parent)
++  vi.stubEnv('DSH_DESKTOP_NEXT_HOME', home)
++  const api = { verifyTeamBackup: vi.fn(async () => ({ version: 2, files: 4, bytes: 123 })), restoreTeamBackup: vi.fn(async (options: { backupDirectory: string; restoreDirectory: string }) => ({ directory: options.restoreDirectory })) }
++  fixture.teamService.mockReturnValue(api)
++  try {
++    await import('../src/main.ts')
++    await vi.waitFor(() => expect(fixture.windows.length).toBeGreaterThan(0))
++    const window = fixture.windows[0], sender = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
++    const handler = fixture.handlers.get('dsh-next:command')!
++    fixture.stop.mockClear(); fixture.start.mockClear(); fixture.restart.mockClear(); fixture.report.mockClear()
++    const profile = readFileSync(join(home, 'profiles/desktop/package.json'))
++    const { dialog } = await import('electron')
++    vi.mocked(dialog.showOpenDialog).mockReset().mockResolvedValue({ canceled: true, filePaths: [] })
++    vi.mocked(dialog.showMessageBox).mockReset().mockResolvedValue({ response: 1, checkboxChecked: false })
++    await run({ home, backup, parent, window, invoke: value => handler(sender, value), api })
++    for (const action of [fixture.stop, fixture.start, fixture.restart, fixture.changeTeamMode, fixture.report]) expect(action).not.toHaveBeenCalled()
++    expect(readFileSync(join(home, 'profiles/desktop/package.json'))).toEqual(profile)
++    expect(existsSync(join(home, 'profiles/desktop/desktop-team-mode.json'))).toBe(false)
++  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) }
++}
++
++it('restores an offline team copy after native choices and default-cancel confirmation', async () => {
++  await teamRestoreFixture(async ({ home, backup, parent, window, invoke, api }) => {
++    const { dialog, shell } = await import('electron')
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] }).mockImplementationOnce(async () => {
++      expect(api.verifyTeamBackup).toHaveBeenCalledExactlyOnceWith(backup)
++      return { canceled: false, filePaths: [parent] }
++    })
++    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false }).mockResolvedValueOnce({ response: 0, checkboxChecked: false })
++    await invoke({ type: 'restore-team-backup', backupDirectory: 'ignored-renderer-path', restoreDirectory: 'ignored-renderer-path' })
++    expect(api.restoreTeamBackup).toHaveBeenCalledOnce()
++    const input = api.restoreTeamBackup.mock.calls[0]![0]
++    expect(input.backupDirectory).toBe(backup)
++    expect(dirname(input.restoreDirectory)).toBe(parent)
++    expect(input.restoreDirectory).not.toBe(parent)
++    expect(fixture.teamService).toHaveBeenCalledWith(join(home, 'profiles/desktop'))
++    const confirmation = vi.mocked(dialog.showMessageBox).mock.calls[0]!
++    expect(confirmation[0]).toBe(window)
++    expect(confirmation.at(-1)).toMatchObject({ defaultId: 1, cancelId: 1, detail: expect.stringContaining(input.restoreDirectory) })
++    expect(confirmation.at(-1)).toMatchObject({ detail: expect.stringContaining('不自动启动') })
++    await vi.waitFor(() => expect(shell.showItemInFolder).toHaveBeenCalledWith(input.restoreDirectory))
++  })
++})
++
++it('cancels either offline restore picker or confirmation without restoring', async () => {
++  await teamRestoreFixture(async ({ backup, parent, invoke, api }) => {
++    const { dialog } = await import('electron')
++    await invoke({ type: 'restore-team-backup' })
++    expect(api.verifyTeamBackup).not.toHaveBeenCalled()
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] })
++    await invoke({ type: 'restore-team-backup' })
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] }).mockResolvedValueOnce({ canceled: false, filePaths: [parent] })
++    await invoke({ type: 'restore-team-backup' })
++    expect(api.restoreTeamBackup).not.toHaveBeenCalled()
++  })
++})
++
++it('reports the missing restore capability of old team-service packages without touching their Host', async () => {
++  await teamRestoreFixture(async ({ invoke, api }) => {
++    const { dialog } = await import('electron')
++    fixture.teamService.mockReturnValue({ backupTeamService: vi.fn(), createDesktopServiceClient: vi.fn(), stopDesktopTeamService: vi.fn() })
++    await expect(invoke({ type: 'restore-team-backup' })).rejects.toThrow('更新 DSH ChatChat')
++    expect(dialog.showOpenDialog).not.toHaveBeenCalled()
++    expect(api.restoreTeamBackup).not.toHaveBeenCalled()
++  })
++})
++
++it('surfaces offline restore verification and copy failures without Host recovery', async () => {
++  await teamRestoreFixture(async ({ backup, parent, invoke, api }) => {
++    const { dialog } = await import('electron')
++    api.verifyTeamBackup.mockRejectedValueOnce(new Error('fixture invalid snapshot'))
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] })
++    await expect(invoke({ type: 'restore-team-backup' })).rejects.toThrow('fixture invalid snapshot')
++    expect(dialog.showOpenDialog).toHaveBeenCalledOnce()
++    expect(api.restoreTeamBackup).not.toHaveBeenCalled()
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] }).mockResolvedValueOnce({ canceled: false, filePaths: [parent] })
++    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false })
++    api.restoreTeamBackup.mockRejectedValueOnce(new Error('fixture copy failure'))
++    await expect(invoke({ type: 'restore-team-backup' })).rejects.toThrow('fixture copy failure')
++  })
++})
++
++it('rejects active-home restore targets and serializes a pending offline copy', async () => {
++  await teamRestoreFixture(async ({ home, backup, parent, invoke, api }) => {
++    const { dialog } = await import('electron')
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] }).mockResolvedValueOnce({ canceled: false, filePaths: [home] })
++    await expect(invoke({ type: 'restore-team-backup' })).rejects.toThrow('当前数据目录')
++    expect(api.restoreTeamBackup).not.toHaveBeenCalled()
++    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [backup] }).mockResolvedValueOnce({ canceled: false, filePaths: [parent] })
++    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 0, checkboxChecked: false })
++    let finish!: (value: any) => void
++    api.restoreTeamBackup.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
++    const pending = invoke({ type: 'restore-team-backup' })
++    await vi.waitFor(() => expect(api.restoreTeamBackup).toHaveBeenCalledOnce())
++    await expect(invoke({ type: 'restore-team-backup' })).rejects.toThrow('另一项操作')
++    const { app } = await import('electron')
++    const notices = vi.mocked(dialog.showMessageBox).mock.calls.length
++    app.quit()
++    finish({ directory: api.restoreTeamBackup.mock.calls[0]![0].restoreDirectory })
++    await pending
++    expect(dialog.showMessageBox).toHaveBeenCalledTimes(notices)
++  })
++})
+diff --git a/dsh-desktop-next/tests/team-mode-runtime.spec.ts b/dsh-desktop-next/tests/team-mode-runtime.spec.ts
+new file mode 100644
+--- /dev/null
++++ b/dsh-desktop-next/tests/team-mode-runtime.spec.ts
+@@ -0,0 +1,117 @@
++import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join, relative, isAbsolute } from 'node:path'
++import { afterEach, expect, it, vi } from 'vitest'
++import { NextDesktopRuntime } from '../src/desktop-runtime.ts'
++import { DesktopHostProcess } from '../src/host-process.ts'
++import { loadTeamService, readTeamMode, writeTeamMode, type TeamHost } from '../src/team-mode.ts'
++import { authenticateWebHost } from '../src/web-document.ts'
++import type { TeamHandoverStatus } from '../src/team-handover.ts'
++
++vi.mock('../src/team-mode.ts', async original => ({ ...await original<typeof import('../src/team-mode.ts')>(), loadTeamService: vi.fn() }))
++vi.mock('../src/web-document.ts', async original => ({ ...await original<typeof import('../src/web-document.ts')>(), authenticateWebHost: vi.fn(async () => 'fixture-cookie') }))
++const homes: string[] = [], runtimes: NextDesktopRuntime[] = []
++afterEach(async () => { await Promise.all(runtimes.splice(0).map(runtime => runtime.close())); await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); vi.restoreAllMocks() })
++async function fixture(service = false) {
++  const home = await mkdtemp(join(tmpdir(), 'next-team-switch-')); homes.push(home)
++  const teamHome = join(home, 'custom-team'), events: string[] = []
++  const status: TeamHandoverStatus = { phase: 'accepting', home: teamHome, id: null, admissions: 0, agents: 0, resources: [] }
++  const control = vi.fn(async (action: string): Promise<TeamHandoverStatus> => { events.push(action); return { ...status, id: action === 'drain' ? 'fixture-drain' : null, phase: action === 'finish' ? 'closed' as const : 'accepting' as const } })
++  const stop = vi.spyOn(DesktopHostProcess.prototype, 'stop').mockImplementation(async () => { events.push('native-stop') })
++  vi.spyOn(DesktopHostProcess.prototype, 'controlTeam').mockImplementation(control)
++  vi.spyOn(DesktopHostProcess.prototype, 'start').mockResolvedValue({ url: 'http://127.0.0.1:43120/?token=fixture', injections: [], teamHandover: true })
++  const remote: TeamHost = { start: vi.fn(async () => ({ url: 'http://127.0.0.1:43121/?token=fixture', injections: [], nativeToken: 'a'.repeat(43), teamHandover: true })),
++    stop: vi.fn(async () => {}), detach: vi.fn(async () => { events.push('detach') }), controlTeam: control, startupEntries: vi.fn(async () => []), collectInjections: vi.fn(async () => []),
++    setLogging: vi.fn(async () => {}), setBrowserAccess: vi.fn(async () => {}), updateTasks: vi.fn(async () => false), pid: 12345 }
++  const backup = vi.fn(async (options: { teamHome: string; dshHome: string; backupDirectory: string }) => {
++    for (const source of [options.teamHome, options.dshHome]) {
++      const path = relative(source, options.backupDirectory)
++      if (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + (process.platform === 'win32' ? '\\' : '/'))) throw new Error('Backup must be outside the source homes')
++    }
++    events.push('backup')
++  })
++  const api = { backupTeamService: backup, createDesktopServiceClient: vi.fn(() => remote), stopDesktopTeamService: vi.fn(async () => {}) }
++  vi.mocked(loadTeamService).mockReturnValue(api)
++  const onFailure = vi.fn(), runtime = new NextDesktopRuntime({ home, root: home, executable: process.execPath, addresses: () => [], certificate: vi.fn(), onFailure, onChange() {}, onRestart() {}, onTerminal() {}, onNotification() {} })
++  runtimes.push(runtime)
++  runtime.profiles.ensure('desktop')
++  if (service) writeTeamMode(runtime.profiles.directory('desktop'), { version: 1, mode: 'service', home: teamHome })
++  await runtime.start()
++  return { home, teamHome, events, runtime, control, stop, remote, backup, api, onFailure }
++}
++it('backs up after Native release, connects through the native service token and only detaches on app close', async () => {
++  const { runtime, teamHome, events, remote, backup } = await fixture()
++  events.length = 0
++  expect(await runtime.changeTeamMode('service')).toBe(true)
++  expect(events.indexOf('finish')).toBeLessThan(events.indexOf('native-stop'))
++  expect(events.indexOf('native-stop')).toBeLessThan(events.indexOf('backup'))
++  expect(backup).toHaveBeenCalledWith(expect.objectContaining({ teamHome }))
++  expect(readTeamMode(runtime.profiles.directory('desktop'))).toMatchObject({ mode: 'service', home: teamHome })
++  expect(authenticateWebHost).toHaveBeenLastCalledWith(expect.any(String), 'a'.repeat(43))
++  expect(runtime.state()).toMatchObject({ teamMode: 'service', teamModeAvailable: true, phase: 'ready' })
++  await runtime.close()
++  expect(remote.detach).toHaveBeenCalledOnce()
++  expect(remote.stop).not.toHaveBeenCalled()
++})
++it('finishes the service handover before returning to an embedded Host', async () => {
++  const { runtime, events, api } = await fixture(true)
++  events.length = 0
++  expect(await runtime.changeTeamMode('embedded')).toBe(true)
++  expect(events.indexOf('finish')).toBeLessThan(events.indexOf('backup'))
++  expect(events).toContain('detach')
++  expect(api.stopDesktopTeamService).not.toHaveBeenCalled()
++  expect(readTeamMode(runtime.profiles.directory('desktop')).mode).toBe('embedded')
++  expect(runtime.state().phase).toBe('ready')
++})
++it('cancels waiting drain without backup, settings writes or stopping native work', async () => {
++  const { runtime, control, stop, backup, onFailure } = await fixture()
++  let rejectFinish!: (reason: Error) => void
++  control.mockImplementation(async action => {
++    if (action === 'finish') return new Promise((_resolve, reject) => { rejectFinish = reject })
++    if (action === 'resume') rejectFinish(Object.assign(new Error('The handover was cancelled'), { code: 'bot/drain-cancelled' }))
++    return { phase: 'draining', home: join(runtime.options.home, 'custom-team'), id: 'fixture-drain', admissions: 1, agents: 1, resources: [] }
++  })
++  const switching = runtime.changeTeamMode('service')
++  await vi.waitFor(() => expect(rejectFinish).toBeTypeOf('function'))
++  const id = runtime.state().teamModeTransition!.id
++  await expect(runtime.cancelTeamMode('stale-id')).rejects.toThrow()
++  await runtime.cancelTeamMode(id)
++  expect(await switching).toBe(false)
++  expect(backup).not.toHaveBeenCalled(); expect(stop).not.toHaveBeenCalled(); expect(onFailure).not.toHaveBeenCalled()
++  expect(readTeamMode(runtime.profiles.directory('desktop')).mode).toBe('embedded')
++  expect(runtime.state()).toMatchObject({ phase: 'ready', teamMode: 'embedded' })
++})
++it('keeps the original execution choice and data after a backup failure', async () => {
++  const { runtime, home, backup, api } = await fixture()
++  const data = join(home, 'original-team.json'); await writeFile(data, '{"future":"retained"}')
++  backup.mockRejectedValue(new Error('fixture backup disk failure'))
++  await expect(runtime.changeTeamMode('service')).rejects.toThrow('fixture backup disk failure')
++  expect(api.createDesktopServiceClient).not.toHaveBeenCalled()
++  expect(readTeamMode(runtime.profiles.directory('desktop')).mode).toBe('embedded')
++  expect(await readFile(data, 'utf8')).toBe('{"future":"retained"}')
++  expect(runtime.state().failure).toContain('fixture backup disk failure')
++})
++it('explicit configuration restart stops a service rather than leaving it with the old settings', async () => {
++  const { runtime, api, remote } = await fixture(true)
++  api.stopDesktopTeamService.mockImplementation(async () => { expect(remote.detach).toHaveBeenCalled() })
++  await runtime.restart()
++  expect(api.stopDesktopTeamService).toHaveBeenCalledOnce()
++  expect(runtime.state().phase).toBe('ready')
++})
++
++it('honors cancellation requested before Native supplies the drain identity', async () => {
++  const { runtime, control, backup, stop } = await fixture()
++  let begin!: (value: TeamHandoverStatus) => void
++  control.mockImplementation(async action => {
++    if (action === 'drain') return new Promise(resolve => { begin = resolve })
++    return { phase: 'accepting', home: join(runtime.options.home, 'custom-team'), id: null, admissions: 0, agents: 0, resources: [] }
++  })
++  const switching = runtime.changeTeamMode('service')
++  await vi.waitFor(() => expect(begin).toBeTypeOf('function'))
++  await runtime.cancelTeamMode(runtime.state().teamModeTransition!.id)
++  begin({ phase: 'draining', id: 'late-drain', admissions: 0, agents: 0, resources: [] })
++  expect(await switching).toBe(false)
++  expect(control).toHaveBeenCalledWith('resume', 'late-drain')
++  expect(control).not.toHaveBeenCalledWith('finish', expect.anything())
++  expect(backup).not.toHaveBeenCalled(); expect(stop).not.toHaveBeenCalled()
++})
+diff --git a/dsh-desktop-next/tests/team-mode.spec.ts b/dsh-desktop-next/tests/team-mode.spec.ts
+new file mode 100644
+--- /dev/null
++++ b/dsh-desktop-next/tests/team-mode.spec.ts
+@@ -0,0 +1,59 @@
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { dirname, join, parse } from 'node:path'
++import { afterEach, expect, it } from 'vitest'
++import { readTeamMode, writeTeamMode, teamBackupDirectory, loadTeamService } from '../src/team-mode.ts'
++
++const homes: string[] = []
++afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }) })
++it('old profiles stay embedded without changing existing preferences or creating a mode file', () => {
++  const home = mkdtempSync(join(tmpdir(), 'next-team-mode-')); homes.push(home)
++  writeFileSync(join(home, 'package.json'), '{"private":true,"future":"retained"}')
++  expect(readTeamMode(home)).toEqual({ version: 1, mode: 'embedded', home: '' })
++  expect(existsSync(join(home, 'desktop-team-mode.json'))).toBe(false)
++  expect(readFileSync(join(home, 'package.json'), 'utf8')).toBe('{"private":true,"future":"retained"}')
++})
++it('keeps execution mode per profile and preserves unknown fields on updates', () => {
++  const home = mkdtempSync(join(tmpdir(), 'next-team-mode-')); homes.push(home)
++  const file = join(home, 'desktop-team-mode.json')
++  writeFileSync(file, JSON.stringify({ version: 1, mode: 'embedded', home, future: { keep: true } }))
++  writeTeamMode(home, { version: 1, mode: 'service', home, backup: join(home, 'backup') })
++  expect(readTeamMode(home)).toMatchObject({ mode: 'service', home, future: { keep: true } })
++  writeTeamMode(home, { version: 1, mode: 'embedded', home })
++  expect(readTeamMode(home)).toMatchObject({ mode: 'embedded', future: { keep: true } })
++})
++it('refuses corrupt and future execution state without overwriting it', () => {
++  const home = mkdtempSync(join(tmpdir(), 'next-team-mode-')); homes.push(home)
++  const file = join(home, 'desktop-team-mode.json')
++  for (const original of ['{broken', '{"version":2,"mode":"service","home":"later"}', '{"version":1,"mode":"service","home":"relative"}']) {
++    writeFileSync(file, original)
++    expect(() => readTeamMode(home)).toThrow()
++    expect(() => writeTeamMode(home, { version: 1, mode: 'embedded', home })).toThrow()
++    expect(readFileSync(file, 'utf8')).toBe(original)
++  }
++})
++
++it('places backups beside ordinary data and outside an ancestor custom team home', () => {
++  const root = join(tmpdir(), 'next-mode-backup'), home = join(root, 'native')
++  expect(dirname(teamBackupDirectory(home, join(home, 'team')))).toBe(root)
++  expect(dirname(teamBackupDirectory(home, root))).toBe(dirname(root))
++})
++it('refuses a root-wide team before any Host is drained', () => {
++  const home = join(tmpdir(), 'next-mode-backup')
++  expect(() => teamBackupDirectory(home, parse(home).root)).toThrow('external backup destination')
++})
++
++
++it('loads an older team-service package without optional offline restore capabilities', () => {
++  const profile = mkdtempSync(join(tmpdir(), 'next-team-mode-old-service-')); homes.push(profile)
++  const directory = join(profile, 'node_modules/dsh-chatchat')
++  mkdirSync(directory, { recursive: true })
++  writeFileSync(join(profile, 'package.json'), '{}')
++  writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: 'dsh-chatchat', exports: { './service': './service.cjs' } }))
++  writeFileSync(join(directory, 'service.cjs'), 'exports.createDesktopServiceClient = () => {}; exports.stopDesktopTeamService = async () => {}; exports.backupTeamService = async () => {};')
++  const api = loadTeamService(profile)
++  expect(typeof api.backupTeamService).toBe('function')
++  expect(typeof api.createDesktopServiceClient).toBe('function')
++  expect(api.restoreTeamBackup).toBeUndefined()
++  expect(api.verifyTeamBackup).toBeUndefined()
++})

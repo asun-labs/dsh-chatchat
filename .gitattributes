@@ -1,1 +1,3 @@
 assets/dsh-host.svg -text
+# Preserve the pinned patch bytes and its required blank context lines.
+integrations/dsh-desktop-next/handover.patch -text whitespace=-blank-at-eol
