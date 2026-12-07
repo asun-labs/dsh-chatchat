@@ -447,6 +447,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 .bt-panel{position:fixed;top:var(--dsh-frame-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;animation:bt-pane-in .3s cubic-bezier(.2,0,0,1);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
 .bt-panel[data-instant]{transition:none}
+.bt-panel[data-expanded]{width:100%;border-left:0}
 @keyframes bt-pane-in{from{transform:translateX(100%)}}
 /* The conversation's margins glide with the Bot panel's slide and with our left
    column's slide in and out. */
@@ -485,8 +486,13 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 .bt-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .bt-kv{display:flex;justify-content:space-between;gap:8px;font-size:12px;line-height:20px;color:var(--bt-ink-2)}
 .bt-kv span:last-child{color:var(--bt-ink);font-variant-numeric:tabular-nums}
-.bt-run-stats{display:flex;flex-wrap:wrap;justify-content:center;gap:0 6px;margin-top:-6px;font-size:12px;line-height:18px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
-.bt-run-sep{color:var(--bt-ink-3)}
+.bt-panel .bt-tabs{flex:none;flex-wrap:nowrap;justify-content:safe center;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+.bt-session-stats{border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);overflow:hidden;flex:none}
+.bt-session-stats h3{font-size:12px;font-weight:600;margin:0;padding:14px;border-bottom:1px solid var(--bt-line)}
+.bt-session-stat-pills{display:flex;flex-wrap:wrap;gap:10px;padding:14px;align-items:center;color:var(--bt-ink-2);font-size:12px;font-variant-numeric:tabular-nums}
+.bt-drawer-body:is([data-tab="trajectory"],[data-tab="terminal"]){display:flex;flex:1;min-height:0;overflow:hidden;padding:0}
+.bt-native-trajectory{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden}
+.bt-native-trajectory>*{flex:1;min-width:0;min-height:0}
 .bt-danger{color:var(--bt-danger)}
 
 /* Bot settings: fields, the avatar editor popover, and the details-pane sub-view. */

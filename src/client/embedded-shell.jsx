@@ -10,6 +10,7 @@ import { DeepSeekSignIn } from './model-menu.js'
 import { headerNavigation } from './header-navigation.js'
 import { ChevronLeftIcon } from './icons.js'
 import { chatRoom } from './frame-watch.js'
+import { BotChatView, installSessionPanels } from './session-panels.jsx'
 
 // 原版组件从 mainView 判断选中项。这里只投影显示，不切换或修改办公会话。
 export function botSessionList(list, sessionId) {
@@ -27,9 +28,6 @@ const layout = `
 .seal-bot-header{display:flex;align-items:center;min-height:64px;position:relative}
 .seal-bot-header .bt-head{flex:1;min-width:0}
 .seal-bot-workbar{margin:0 16px 0 auto;z-index:1}
-.seal-bot-views{display:grid;flex:none;min-width:0;padding:0 20px;border-bottom:1px solid var(--dsw-alias-border-l3)}
-/* Bot 标题由上方头像栏呈现，原生 Header 在此提供页签与更多视图菜单。 */
-.seal-bot-views [class*="_titleRow"]{display:none}
 .seal-bot-session [data-conversation-content]{flex:1;min-height:0}
 .seal-bot-session [data-composer-seat]{margin-top:auto}
 .seal-bot-sidebar{display:flex;flex:1;flex-direction:column;width:100%;min-width:0;height:100%;min-height:0;color:var(--bt-ink);background:transparent;font-family:var(--bt-font)}
@@ -72,7 +70,7 @@ export function EmbeddedBotPanel({ Sidebar, HeaderTools, onLeaveOfficeMode, stan
 export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, actions }) {
   const target = createSource(null)
   // 引用随会话子树持有；快速切回旧会话时不能复用父组件中已释放的 ready。
-  function SessionContent({ sessionId, Provider, renderSlot }) {
+  function SessionContent({ sessionId, Provider, renderSlot, panelView }) {
     const [reference, setReference] = useState(null)
     useEffect(() => {
       let active = true
@@ -81,7 +79,7 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
         if (!active || retained || !ctx.sessions.list.getSnapshot().byId?.[sessionId]) return
         off?.(); off = null
         retained = ctx.sessions.retain(sessionId, { source: 'sealBotSurface' })
-        unbind = actions.bindSidebarSession(sessionId)
+        unbind = panelView ? undefined : actions.bindSidebarSession(sessionId)
         void retained.ready.then(() => { if (active) setReference(retained) })
           .catch(error => { if (active) actions.reportError(error, 'surface-session') })
       }
@@ -90,16 +88,19 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
       acquire()
       return () => { active = false; off?.(); unbind?.(); retained?.release() }
     }, [sessionId])
-    return reference ? <Provider session={reference}>{renderSlot('seal.bot.session', {})}</Provider> : null
+    return reference ? <Provider session={reference}>{renderSlot(panelView ? 'seal.bot.panel' : 'seal.bot.session', { view: panelView })}</Provider> : null
   }
-  function SessionBody({ renderSlot, renderFactorySlot }) {
+  function SessionBody({ sessionId, useStore, renderSlot, renderFactorySlot }) {
+    const request = useStore(state => state.viewRequest ?? null)
+    useEffect(() => {
+      if (request?.view === 'trajectory') actions.showDetails(sessionId, 'trajectory')
+    }, [sessionId, request])
     return <div className="seal-bot-session" data-seal-bot-session>
       <div className="seal-bot-header">
         {renderSlot('seal.bot.header', {})}
         <div className="seal-bot-workbar">{renderSlot('seal.bot.workbar', {})}</div>
       </div>
-      <div className="seal-bot-views">{renderSlot('seal.bot.views', {})}</div>
-      {renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}
+      {renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false }, { slots: { views: BotChatView } })}
     </div>
   }
   function SurfaceSeat(props) {
@@ -147,7 +148,8 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
         <TeamSidebar {...portable} selectedSessionId={sessionId} wide={wide} embedded={!seat.standalone} HeaderTools={seat.HeaderTools} leadingTool={back} />
       </>, seat.sidebar)}
       {sessionId !== undefined ? createPortal(<SessionContent key={sessionId} sessionId={sessionId} Provider={Provider} renderSlot={props.renderSlot} />, seat.chat) : null}
-      <Overlays {...portable} embedded={!seat.standalone} />
+      <Overlays {...portable} embedded={!seat.standalone} renderSessionPanel={(id, panelView) =>
+        <SessionContent key={id} sessionId={id} Provider={Provider} renderSlot={props.renderSlot} panelView={panelView} />} />
       <ErrorToast {...portable} />
       <DeepSeekSignIn {...portable} />
     </>
@@ -160,7 +162,7 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
     name: 'shell.overlay', id: 'seal-bot-surface', children: { 'seal.bot.surface': { kind: 'single', scope: 'root' } },
   }, SurfacePortal))
   ctx.slots.inject('seal.bot.surface', () => ctx.slots.register({
-    name: 'seal.bot.surface', inject: face, children: { 'seal.bot.session': { kind: 'single', scope: 'session' } },
+    name: 'seal.bot.surface', inject: face, children: { 'seal.bot.session': { kind: 'single', scope: 'session' }, 'seal.bot.panel': { kind: 'single', scope: 'session' } },
   }, SurfaceSeat))
   ctx.slots.inject('seal.bot.session', () => {
     let source
@@ -171,7 +173,7 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
       dispose?.()
       source = next
       dispose = next ? ctx.slots.register({ name: 'seal.bot.session', store: next.store, inject: next.inject,
-        children: { 'seal.bot.header': { kind: 'single', scope: 'session' }, 'seal.bot.workbar': { kind: 'single', scope: 'session' }, 'seal.bot.views': { kind: 'single', scope: 'session' } },
+        children: { 'seal.bot.header': { kind: 'single', scope: 'session' }, 'seal.bot.workbar': { kind: 'single', scope: 'session' } },
       }, SessionBody) : undefined
     }
     const off = ctx.slots.subscribe('conversation.session', sync)
@@ -182,44 +184,13 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
     let dispose
     const sync = () => {
       dispose?.()
-      dispose = ctx.slots.register({ name: 'seal.bot.header', ...headerNavigation(ctx.slots.entries('conversation.session.header'), face) }, HeaderPill)
+      dispose = ctx.slots.register({ name: 'seal.bot.header', ...headerNavigation(ctx.slots.entries('conversation.session.header'), face) }, props => <HeaderPill {...props} conversationView="chat" />)
     }
     const off = ctx.slots.subscribe('conversation.session.header', sync)
     sync()
     return () => { off(); dispose?.() }
   })
-  ctx.slots.inject('seal.bot.views', () => {
-    const nativeActions = 'conversation.session.header.views.actions'
-    const botActions = 'seal.bot.views.actions'
-    let source
-    let dispose
-    let menuReleases = []
-    const syncMenu = () => {
-      menuReleases.forEach(release => release())
-      menuReleases = source ? ctx.slots.entries(nativeActions).map(entry => ctx.slots.register({
-        name: botActions, ...entry.options, store: entry.store, inject: entry.inject, locale: entry.locale,
-      }, entry.component)) : []
-    }
-    const sync = () => {
-      const next = ctx.slots.entries('conversation.session.header').find(entry => entry.store && entry.inject)
-      if (next === source) return
-      menuReleases.forEach(release => release())
-      menuReleases = []
-      dispose?.()
-      source = next
-      // 原生 child slot 已有声明者，嵌入页用自有槽转接原生“更多”组件和回调。
-      dispose = next ? ctx.slots.register({
-        name: 'seal.bot.views', store: next.store, inject: next.inject, locale: next.locale,
-        children: { [botActions]: { kind: 'list', scope: 'root' } },
-      }, props => <next.component {...props} renderSlot={(name, owner, options) =>
-        name === nativeActions ? props.renderSlot(botActions, owner, options) : null} />) : undefined
-      syncMenu()
-    }
-    const off = ctx.slots.subscribe('conversation.session.header', sync)
-    const offMenu = ctx.slots.subscribe(nativeActions, syncMenu)
-    sync()
-    return () => { off(); offMenu(); menuReleases.forEach(release => release()); dispose?.() }
-  })
+  installSessionPanels(ctx)
   // 复用原生展开按钮及其会话状态，右栏打开后由原生控件自行隐藏。
   ctx.slots.inject('seal.bot.workbar', () => {
     let source

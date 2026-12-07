@@ -116,25 +116,7 @@ test('original surface shares native Session stores, keeps default transcript an
   const removeHeader = core.register({ name: 'conversation.session.header', store: headerStore,
     inject: headerInject, locale: 'conversation', children: headerChildren }, nativeViews)
   await new Promise(resolve => setImmediate(resolve))
-  const views = core.entries('seal.bot.views')[0]
-  assert(views, 'Bot embeds the native header view tabs after their late registration')
-  const menuOwner = { entries: [], onOpen() {}, onPinnedChange() {}, onDismiss() {} }
-  const viewsElement = views.component({ renderSlot: (name, owner) => ({ name, owner }) })
-  assert.equal(viewsElement.type, nativeViews)
-  assert.deepEqual(viewsElement.props.renderSlot('conversation.session.header.views.actions', menuOwner), {
-    name: 'seal.bot.views.actions', owner: menuOwner,
-  })
-  assert.equal(viewsElement.props.renderSlot('conversation.session.header.corner', {}), null)
-  assert.equal(views.store, headerStore)
-  assert.equal(views.inject, headerInject)
-  assert.equal(views.locale, 'conversation')
-  assert.equal(views.children['seal.bot.views.actions'].kind, 'list')
-  assert.equal(views.children['seal.bot.views.actions'].scope, 'root')
-  const menuComponent = () => null
-  const removeMenu = core.register({ name: 'conversation.session.header.views.actions', id: 'native-menu', locale: 'entryCustomization' }, menuComponent)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(core.entries('seal.bot.views.actions')[0].component, menuComponent)
-  assert.equal(core.entries('seal.bot.views.actions')[0].locale, 'entryCustomization')
+  assert.equal(core.entries('seal.bot.views').length, 0, 'native view navigation leaves the conversation header')
   const nativeExpand = () => null
   const rightbarStore = {}
   const rightbarInject = () => ({ hooks: {} })
@@ -164,11 +146,12 @@ test('original surface shares native Session stores, keeps default transcript an
   let factoryCalls = 0
   const renderedSlots = []
   const renderSession = () => React.createElement(session.component, {
+    useStore: select => select({ view: 'trajectory', viewRequest: null }), sessionId: 'bot',
     renderSlot: name => { renderedSlots.push(name); return null },
     renderFactorySlot: (name, options, overrides) => {
       assert.equal(name, 'conversation.content')
       assert.equal(options.hero, false)
-      assert.equal(overrides, undefined, 'the default native transcript must not be replaced by an empty view')
+      assert.equal(overrides.slots.views({ renderSlot: (name, owner) => ({ name, owner }) }).owner.view, 'chat', 'the main transcript always renders native chat')
       factoryCalls++
       return React.createElement('div', { 'data-native-content': '' })
     },
@@ -194,7 +177,8 @@ test('original surface shares native Session stores, keeps default transcript an
   await act(async () => references[0].resolve())
   assert.equal(document.querySelector('[data-session]').dataset.session, 'bot')
   assert.ok(factoryCalls > 0)
-  assert(renderedSlots.includes('seal.bot.views'))
+  assert.equal(renderedSlots.includes('seal.bot.views'), false)
+  assert.equal(document.querySelector('.seal-bot-views'), null)
   assert.equal(document.querySelector('[data-team-sidebar]').dataset.teamSidebar, 'open')
   sidebarWidth = 56
   await act(async () => dom.window.dispatchEvent(new dom.window.Event('resize')))
@@ -244,13 +228,12 @@ test('original surface shares native Session stores, keeps default transcript an
   const removeReloaded = core.register({ name: 'conversation.session.header', store: headerStore,
     inject: headerInject, locale: 'conversation', children: headerChildren }, reloadedViews)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(core.entries('seal.bot.views')[0].component({}).type, reloadedViews)
+  assert.equal(core.entries('seal.bot.views').length, 0)
   releases.reverse().forEach(off => off?.())
   assert.equal(core.entries('seal.bot.session').length, 0)
   assert.equal(core.entries('seal.bot.views').length, 0)
   Object.assign(globalThis, { window: oldGlobals.window, document: oldGlobals.document, IS_REACT_ACT_ENVIRONMENT: oldGlobals.act })
   t.after(() => dom.window.close())
   removeExpand()
-  removeMenu()
   removeReloaded()
 })

@@ -63,7 +63,6 @@ import { QueueDock, QUEUE_CSS } from './queue-dock.js'
 import { noticeApprovals } from './approval-notices.js'
 import { listedOpener } from './open-listed.js'
 import { RIGHTBAR_ATTRIBUTES, columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from './right-panel.js'
-import { TerminalView } from './terminal.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'conversation', 'slots', 'theme', 'layout']
 
@@ -996,7 +995,6 @@ export function apply(ctx, integration = {}) {
     [BROWSER_CSS, 'browser'],
   ]
   const installConversation = () => [
-    () => shadow('conversation.view', { id: 'chatchat-terminal', label: t('ChatChat Terminal'), inject: face }, TerminalView),
     () => installCompiledStyles(CONVERSATION_CSS, 'conversation'),
     () => installCompiledStyles(TURN_ERROR_CSS, 'turn-errors'),
     () => installCompiledStyles(QUEUE_CSS, 'queue'),

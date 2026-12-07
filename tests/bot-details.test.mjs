@@ -6,11 +6,12 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
 import { JSDOM } from 'jsdom'
 
 const require = createRequire(import.meta.url)
 const bundle = await build({
-  stdin: { contents: "export {DetailsDrawer} from './src/client/details-drawer.js'; export {installBranding} from './src/client/branding.js'", resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
+  stdin: { contents: "export {DetailsDrawer} from './src/client/details-drawer.js'; export {installBranding} from './src/client/branding.js'; export {installSessionPanels} from './src/client/session-panels.jsx'", resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
   bundle: true, write: false, format: 'cjs', platform: 'node',
   define: { __SEAL_DOT_ICON__: '"data:image/png;base64,fixture"', __SEAL_BOT_ROBOT_AVATARS__: '[]' },
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
@@ -39,7 +40,9 @@ test('Bot overview separates profile and live activity from settings and retains
   const bot = { id: 'bot', name: 'Researcher', role: 'Research', avatar: { image: 'data:image/png;base64,fixture' }, instructions: 'Cite original sources.', capabilities: ['research-skill'], parts: [] }
   const room = { id: 'room', name: 'Project', members: ['bot'] }
   const updates = [], opened = [], connectorUpdates = []
+  let closed = 0
   const actions = {
+    closeOverlay: () => { closed++ },
     updateBot: async (id, patch) => updates.push({ id, patch }),
     connectorSet: async (id, patch) => connectorUpdates.push({ id, patch }),
     openSession: id => opened.push(id),
@@ -50,7 +53,27 @@ test('Bot overview separates profile and live activity from settings and retains
     connectors: { connectors: [{ id: 'db', name: 'Database', state: 'ready' }] },
     permissions: { defaultPreset: 'read-only', options: [{ value: 'read-only', label: 'Read only' }, { value: 'workspace-write', label: 'Workspace write' }] },
   }
+  function NativeStatsFixture() {
+    const [open, setOpen] = React.useState(false)
+    React.useEffect(() => {
+      if (!open) return undefined
+      const keydown = event => { if (event.key === 'Escape') flushSync(() => setOpen(false)) }
+      document.addEventListener('keydown', keydown)
+      return () => document.removeEventListener('keydown', keydown)
+    }, [open])
+    return React.createElement('div', { className: 'bt-session-stats' },
+      React.createElement('button', { 'aria-expanded': open, onClick: () => setOpen(!open) }, 'Native stats'),
+      open ? React.createElement('div', { role: 'dialog' }, 'Statistics') : null)
+  }
+  let SessionPanel
+  module.exports.installSessionPanels({ slots: {
+    inject: (_name, install) => install(), subscribe: () => () => {},
+    entries: name => name === 'conversation.session' ? [{ store: {}, inject: () => ({}) }] : [],
+    register: (options, component) => { if (options.name === 'seal.bot.panel') SessionPanel = component; return () => {} },
+  } })
   const props = { sessionId: 'bot', roster, actions,
+    renderSessionPanel: (id, view) => React.createElement('section', { 'data-session-panel': view, 'data-part': id }, React.createElement(SessionPanel, { view, useStore: pick => pick({}), useProjection: () => null, actions: {},
+      renderSlot: name => name === 'seal.bot.stats' ? React.createElement(NativeStatsFixture) : 'Native trajectory' })),
     useSessions: select => select({ byId: {}, projectionsBySession: { bot: { values: { tokenUsage: { uncachedInputTokens: 123, outputTokens: 7 } } } } }),
     useSessionStatus: select => select(new Map()),
     useActivity: select => select({}),
@@ -70,8 +93,22 @@ test('Bot overview separates profile and live activity from settings and retains
   assert.match(document.body.textContent, /Cite original sources\./)
   assert.match(document.body.textContent, /Checking sources/)
   assert.equal(document.querySelector('.bt-drawer-model'), null, 'configuration pickers leave the overview')
+  await click('Native stats')
+  assert.ok(document.querySelector('[role=dialog]'))
+  await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  assert.equal(document.querySelector('[role=dialog]'), null)
+  assert.equal(closed, 0, 'native stats Escape must leave the surrounding details panel open')
+  await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  assert.equal(closed, 1, 'the next Escape closes the details panel normally')
   await click('Project')
   assert.deepEqual(opened, ['room'])
+  assert.deepEqual([...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent), ['Details', 'Browser', 'Trajectory', 'ChatChat Terminal'])
+  assert.equal(document.querySelector('[data-session-panel]').dataset.part, 'bot')
+  await click('Trajectory')
+  assert.equal(document.querySelector('[data-session-panel]').dataset.sessionPanel, 'trajectory')
+  assert.equal(document.querySelector('[data-bot-overview]'), null)
+  await click('Details')
+  assert.equal(document.querySelector('[data-session-panel]').dataset.sessionPanel, 'stats')
   await click('Browser')
   assert.equal(opened.at(-1), 'browser:bot')
   await click('Edit Bot')
@@ -91,4 +128,14 @@ test('Bot overview separates profile and live activity from settings and retains
   assert.ok(document.querySelector('[data-bot-overview]'))
   await render({ useWork: select => select({ bots: {}, rooms: {}, approvals: [] }) })
   assert.match(document.body.textContent, /No activity right now/)
+  bot.sessionId = 'bot-next-part'
+  await render({ key: 'next-part' })
+  assert.equal(document.querySelector('[data-session-panel]').dataset.part, 'bot-next-part')
+  room.sessionId = 'room-current-part'
+  await render({ key: 'room', sessionId: 'room', startTab: 'trajectory' })
+  assert.deepEqual([...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent), ['Details', 'Trajectory', 'ChatChat Terminal'])
+  assert.equal(document.querySelector('[data-session-panel]').dataset.part, 'room-current-part')
+  assert.equal(document.querySelector('[data-session-panel]').dataset.sessionPanel, 'trajectory')
+  await click('Details')
+  assert.equal(document.querySelector('[data-session-panel]').dataset.sessionPanel, 'stats')
 })

@@ -3,7 +3,7 @@
 
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { isMainOf } from './sources.js'
-import { HEADER, currentPart, runStatsOf, stripHeader, usageOf } from './text.js'
+import { HEADER, currentPart, stripHeader, usageOf } from './text.js'
 import { PlusIcon, ShareIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botState, BotMark, BotAvatar } from './mark.js'
 import { call } from './api.js'
@@ -19,6 +19,7 @@ import { MemberApprovals, MemberState, StopMemberWork, StopRoomWork, useMemberWo
 import { canSetGoal, goalView, hasGoalAdmin } from './goal.js'
 import { presetDanger, presetName } from './permission-picker.js'
 import { ComputerView } from './computer.js'
+import { TerminalView } from './terminal.js'
 import { t } from './i18n.js'
 
 function transcriptOf(list, id, name, hiddenTurns = []) {
@@ -33,33 +34,11 @@ function transcriptOf(list, id, name, hiddenTurns = []) {
   return lines.join('\n\n')
 }
 
-const TAB_LABELS = { details: 'Details', browser: 'Browser', computer: 'Computer' }
+const TAB_LABELS = { details: 'Details', browser: 'Browser', computer: 'Computer', trajectory: 'Trajectory', terminal: 'ChatChat Terminal' }
 
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
-
-// The current part's turns, speed, cache hits and context, for a window without DSH's
-// status bar (actions.runStats). It reads them again when a turn starts or ends.
-function RunStats({ bot, part, running, actions }) {
-  const [values, setValues] = useState(null)
-  useEffect(() => {
-    if (!actions.runStats) return undefined
-    let current = true
-    actions.runStats(bot.id).then(
-      (next) => { if (current) setValues(next) },
-      // The line stays as it was until the next read works.
-      () => {},
-    )
-    return () => { current = false }
-  }, [bot.id, part, running])
-  const shown = runStatsOf(values)
-  if (shown.length === 0) return null
-  return h('div', { className: 'bt-run-stats' },
-    shown.map((entry, index) => h(Fragment, { key: entry.key },
-      index > 0 ? h('span', { className: 'bt-run-sep', 'aria-hidden': true }, '·') : null,
-      h('span', { title: entry.title }, entry.text))))
-}
 
 // The Bot's browser inside the details page: its tabs as small window cards in the
 // desktop apps, a pointer there on web.
@@ -212,12 +191,12 @@ function AgentSessions({ bot, part, run, useSessions }) {
 }
 const rowsEqual = (a, b) => a.length === b.length && a.every((row, index) => row?.title === b[index]?.title && row?.updatedAt === b[index]?.updatedAt)
 
-export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useComputer }) {
+export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, sizeControl, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useComputer, renderSessionPanel }) {
   const owner = roster.byId[sessionId]
-  const part = owner ? currentPart(owner) : sessionId
-  const isMainBot = isMainOf(roster, owner?.id)
-  const [tab, setTab] = useState('details')
   const room = roster.roomsById[sessionId]
+  const part = owner || room ? currentPart(owner ?? room) : sessionId
+  const isMainBot = isMainOf(roster, owner?.id)
+  const [tab, setTab] = useState(['trajectory', 'terminal'].includes(startTab) ? startTab : 'details')
   // The info pane swaps its overview for the Bot or group settings view in place.
   const [view, setView] = useState(startTab === 'settings' && (owner || room) ? 'settings' : 'overview')
   const [editing, setEditing] = useState(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])))
@@ -254,6 +233,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
       h('div', { key: 'head', className: 'bt-subhead', 'data-move': move },
         h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to details'), onClick: () => setView('overview') }, h(ChevronLeftIcon)),
         h('span', { className: 'bt-subhead-title' }, bot ? t('Settings') : t('Group settings')),
+        hasStrip ? null : sizeControl,
         hasStrip ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon))),
       h('div', { key: 'set-body', className: 'bt-drawer-body bt-set-body', 'data-move': move }, errorLine,
         bot ? h(BotSettingsForm, { bot, roster, actions, run, usage }) : h(GroupSettingsForm, { room, roster, actions, run, onDeleted: close })),
@@ -272,6 +252,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
     more.length > 0 ? h('span', { 'data-info-row': 'more' }, h(PanelMenu, { items: more, className: 'bt-round', 'aria-label': t('More') })) : null,
     bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': copied ? t('Copied conversation') : t('Share conversation'), title: copied ? t('Copied') : t('Copy conversation as Markdown'), onClick: share }, copied ? h('span', { key: 'copied', className: 'bt-pop-in' }, '✓') : h(ShareIcon)) : null,
+    hasStrip ? null : sizeControl,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),
@@ -287,8 +268,8 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     if (room) await run(actions.updateRoom(room.id, { name: next }))
   }
   const subtitle = bot ? bot.role : roomSubtitle(room, roster)
-  // Tab sets: a 1:1 Bot has Details and Browser; a group has only Details, so no tab row.
-  const tabs = bot ? (roster.computer?.enabled === true ? ['details', 'browser', 'computer'] : ['details', 'browser']) : ['details']
+  // 群聊沿用同一会话轨迹，不提供私聊专属浏览器。
+  const tabs = bot ? ['details', 'browser', ...(renderSessionPanel ? ['trajectory', 'terminal'] : []), ...(roster.computer?.enabled === true ? ['computer'] : [])] : ['details', ...(renderSessionPanel ? ['trajectory', 'terminal'] : [])]
   return [h(Fragment, { key: 'top' }, top),
     h('div', { key: 'id', className: 'bt-drawer-id', 'data-move': side },
       bot ? h(BotAvatar, { bot, size: 84, state: botState(running, doing, roster.questions?.[part] !== undefined), main: isMainBot, badge: true, live: true, gaze: true, pokeable: true })
@@ -305,12 +286,14 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ro
     tabs.length > 1 ? h('div', { key: 'tabs', ref: glide.box, className: 'bt-tabs', role: 'tablist', 'data-move': side },
       h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),
       tabs.map(key => h('button', { key, type: 'button', role: 'tab', className: 'bt-tab', 'aria-selected': tab === key, onClick: () => key === 'browser' && actions.openSharedBrowser ? actions.openSharedBrowser(sessionId) : setTab(key) }, t(TAB_LABELS[key])))) : null,
-    h('div', { key: `body:${tab}`, className: 'bt-drawer-body', 'data-move': move },
+    h('div', { key: `body:${tab}`, className: 'bt-drawer-body', 'data-tab': tab, 'data-move': move },
       errorLine,
+      tab === 'trajectory' ? renderSessionPanel?.(part, 'trajectory') : null,
+      tab === 'terminal' ? h('div', { className: 'bt-native-trajectory' }, h(TerminalView, { sessionId: part, useRoster: select => select(roster) })) : null,
+      tab === 'details' ? renderSessionPanel?.(part, 'stats') : null,
       room && tab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, openSettings: () => setView('settings') }) : null,
       bot && tab === 'computer' ? h(ComputerView, { bot, actions, hooks: { useComputer } }) : null,
       bot && tab === 'details' ? [
-        h(RunStats, { key: 'stats', bot, part, running, actions }),
         h(BotOverview, { key: 'profile', bot, roster, actions, running, doing, useWork, openSettings: () => setView('settings') }),
         bot.engine ? h(AgentSessions, { key: 'sessions', bot, part, run, useSessions }) : null,
       ] : null,

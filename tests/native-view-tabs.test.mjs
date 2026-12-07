@@ -13,13 +13,14 @@ const classes = new Function(`return (${code.value('ConversationRoot_module_css_
 const css = code.css(`.${classes.body}{`)
 const botLayout = readFileSync(new URL('../src/client/embedded-shell.jsx', import.meta.url), 'utf8').match(/const layout = `([\s\S]*?)`/)[1]
 
-test('installed native tabs keep view selection, More actions and pinning independent for each Bot', async t => {
+test('native chat stays visible when a Bot retains a legacy trajectory or developer view selection', async t => {
   // 执行已安装的原生 Header/Views。菜单外壳与视图内容用夹具，槽接线另由真实 SlotCore 回归覆盖。
   const script = await build({ stdin: { resolveDir: import.meta.dirname, contents: `
     import * as react from 'react'
     import * as react_jsx_runtime from 'react/jsx-runtime'
     import { createRoot } from 'react-dom/client'
     import { createSource } from '../src/client/sources.js'
+    import { BotChatView } from '../src/client/session-panels.jsx'
     const h = react.createElement
     const clsx = (...values) => values.filter(Boolean).join(' ')
     const ConversationRoot_module_css_default = ${JSON.stringify(classes)}
@@ -66,10 +67,10 @@ test('installed native tabs keep view selection, More actions and pinning indepe
       }
       return h(react.Fragment,null,
         h('button',{onClick:()=>selectBot(sessionId==='bot'?'room':'bot')},'切换 Bot'),
+        h('aside',{'data-legacy-view-controls':''},h(ConversationSessionHeader,props)),
         h('div',{className:'seal-bot-session','data-seal-bot-session':''},
           h('div',{className:'seal-bot-header'},'Seal Bot'),
-          h('div',{className:'seal-bot-views'},h(ConversationSessionHeader,props)),
-          h(DefaultConversationViews,views)))
+          h(BotChatView,{renderSlot:(_name,owner)=>h(DefaultConversationViews,{...views,...owner})})))
     }
     createRoot(document.querySelector('main')).render(h(Scene))
   ` }, bundle: true, write: false, format: 'iife', platform: 'browser', define: { 'process.env.NODE_ENV': '"production"' } })
@@ -78,13 +79,13 @@ test('installed native tabs keep view selection, More actions and pinning indepe
   const page = await browser.newPage({ viewport: { width: 1100, height: 700 } })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.setContent(`<style>html,body,main{height:100%;margin:0}${css}${botLayout}</style><main></main>`)
+  await page.setContent(`<style>html,body,main{height:100%;margin:0}${css}${botLayout}[data-legacy-view-controls]{display:grid;min-width:0;overflow:hidden}[data-legacy-view-controls] [class*="_titleRow"]{display:none}</style><main></main>`)
   await page.addScriptTag({ content: script.outputFiles[0].text })
   await page.getByRole('tab', { name: '轨迹', exact: true }).click()
-  assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'trajectory')
+  assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'chat')
   await page.getByRole('button', { name: 'session.moreViews', exact: true }).click()
   await page.getByRole('menuitem', { name: '调试', exact: true }).click()
-  assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'debug')
+  assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'chat')
   await page.getByRole('button', { name: 'session.moreViews', exact: true }).click()
   await page.getByRole('button', { name: '固定 调试', exact: true }).click()
   await page.getByRole('button', { name: 'session.moreViews', exact: true }).click()
@@ -94,7 +95,7 @@ test('installed native tabs keep view selection, More actions and pinning indepe
   await page.getByRole('button', { name: '切换 Bot', exact: true }).click()
   assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'chat')
   await page.getByRole('button', { name: '切换 Bot', exact: true }).click()
-  assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'trajectory')
+  assert.equal(await page.getByRole('region', { name: '当前视图' }).textContent(), 'chat')
   await page.setViewportSize({ width: 390, height: 700 })
   await page.getByRole('button', { name: 'session.moreViews', exact: true }).click()
   await page.getByRole('button', { name: '取消固定 调试', exact: true }).click()
@@ -104,5 +105,6 @@ test('installed native tabs keep view selection, More actions and pinning indepe
   await page.getByRole('menuitem', { name: '轨迹', exact: true }).click()
   assert.deepEqual(await page.evaluate(() => window.views()), ['trajectory', 'chat'])
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
+  assert.equal(await page.locator('.seal-bot-session [role=tab]').count(), 0)
   assert.deepEqual(errors, [])
 })
