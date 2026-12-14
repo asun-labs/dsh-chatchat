@@ -10,7 +10,7 @@ import { createRuntime } from './runtime-profile.mjs'
 import { fakeContext } from './fake-ctx.js'
 import { classify, levelAllows, isComputerTool } from '../src/host/computer/catalog.js'
 import { createLeases } from '../src/host/computer/leases.js'
-import { isProtectedApp } from '../src/host/computer/index.js'
+import { install as installComputer, isProtectedApp } from '../src/host/computer/index.js'
 
 const TEAM = {
   version: 1,
@@ -34,6 +34,8 @@ function setup({ team = TEAM, services = {} } = {}) {
   }
   const ctx = fakeContext({ services })
   const rt = createRuntime(ctx, { home })
+  // The integrated runtime delegates computer use to Seal. These fixtures exercise the standalone adapter.
+  installComputer(rt)
   return { ctx, home, rt }
 }
 
@@ -111,7 +113,7 @@ test('protected apps match by id, name and executable', () => {
     { id: 'io.github.fei2411.dsbot' },
     { id: 'com.apple.systempreferences' },
     { id: 'com.apple.keychainaccess' },
-    { name: 'Seal Bot' },
+    { name: 'DS Bot' },
     { name: 'DSH Computer Use' },
     { name: 'DeepSeek Harness' },
     { name: 'Keychain Access' },
@@ -384,7 +386,8 @@ test('a plain Session keeps DSH\'s own computer use while the Seal Bot switch is
   const services = { agents: { list: () => [] } }
   ctx.get = name => services[name]
   await rt.load()
-  ctx.tools.schemas = () => [{ name: 'cua' }, { name: 'bash' }]
+  delete ctx.tools.schemas
+  ctx.tools.getAll = () => ['cua', 'bash'].map(name => ({ name, description: name, parameters: { type: 'object' } }))
   const call = gateOf(ctx)
   assert.equal(await call('plain', 'cua', { method: 'click', params: {} }), 'allowed')
   assert.equal((await call('w1', 'cua', { method: 'click', params: {} })).kind, 'deny')

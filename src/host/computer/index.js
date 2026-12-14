@@ -15,6 +15,7 @@ import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { REPLY_KIND } from '../constants.js'
 import { output } from '../tools.js'
+import { toolSchemas } from '../tool-schemas.js'
 import { promptSessionId } from '../prompt-context.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
@@ -226,7 +227,7 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
+  const denyNames = agent => toolSchemas(ctx.tools, agent)
     .map(schema => schema.name).filter(name => isComputerTool(name))
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id
@@ -1142,7 +1143,7 @@ export function install(rt) {
       case 'revoke-app':
         return revokeApp(String(body.botId ?? ''), String(body.appKey ?? ''))
       case 'provider-retry':
-        setProviderStatus({ state: 'loading' })
+        // A joined mount may already have reported its final state before its promise settles.
         await ensureProvider()
         return rt.computerView()
       case 'system-status': {
