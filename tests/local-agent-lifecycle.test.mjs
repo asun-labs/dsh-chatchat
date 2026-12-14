@@ -5,11 +5,14 @@ import { createRequire } from 'node:module'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import * as receipts from '../src/host/local-agents/worker-receipts.js'
 
 const require = createRequire(import.meta.url)
 const built = await build({
   entryPoints: [new URL('../src/host/local-agents/index.js', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')],
   bundle: true, write: false, format: 'cjs', platform: 'node', packages: 'external',
+  // Load the SDK-dependent receipt module as native ESM before entering the CJS fixture.
+  external: ['./worker-receipts.js'],
   plugins: [{ name: 'deferred-local-discovery', setup(builder) {
     builder.onLoad({ filter: /local-agents[/\\]discover\.js$/ }, () => ({ contents: `
       export const refreshSearchDirs = () => discovery.refresh()
@@ -33,7 +36,8 @@ async function fixture() {
   const loaded = deferred()
   const probes = []
   const module = { exports: {} }
-  runInNewContext(built.outputFiles[0].text, { module, exports: module.exports, require, discovery: { refresh: () => discovery.promise, probes } })
+  const fixtureRequire = name => name === './worker-receipts.js' ? receipts : require(name)
+  runInNewContext(built.outputFiles[0].text, { module, exports: module.exports, require: fixtureRequire, discovery: { refresh: () => discovery.promise, probes } })
   const root = new Context()
   let ctx
   const events = [], warnings = []

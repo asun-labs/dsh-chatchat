@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { Session } from '@deepseek-ai/dsh-session'
+import * as sessionApi from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { createRuntime } from './runtime-profile.mjs'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -17,6 +17,16 @@ import { install as installParts } from '../src/host/parts.js'
 import { HANDOFF_ACK, SOURCE_KIND } from '../src/host/constants.js'
 import { estimateTokens } from '../src/host/text.js'
 
+async function sessionFactory(ctx) {
+  if (sessionApi.Session) return id => sessionApi.Session.create(id)
+  const { Session } = await import('@deepseek-ai/dsh-session-store')
+  const { ArraySessionData, SessionDataService } = await import('@deepseek-ai/dsh-session-data')
+  const service = new SessionDataService(ctx)
+  return id => {
+    const log = sessionApi.checkSessionLog(id, sessionApi.buildSessionHeader(id), [], undefined, 'snapshot')
+    return Session.fromData(new ArraySessionData(log, service), { mode: 'create' })
+  }
+}
 let rt
 
 // A two-Bot team, optionally with b in a group Session 'gb' of room 'Ops'.
@@ -1007,7 +1017,8 @@ for (const id of ['b', 'gb']) {
     let made = 0
     ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
     const agent = agentOf(id)
-    const session = Session.create(id)
+    const createSession = await sessionFactory(meterCtx)
+    const session = createSession(id)
     agent.session = session
     const events = []
     const record = (type, data, surface) => {
@@ -1045,7 +1056,7 @@ for (const id of ['b', 'gb']) {
     const handoff = agentOf('s1').calls.find(([, message]) => message.source?.handoff)?.[1]
     assert.ok(handoff, 'the shorter part can replace the model-priced images')
     assert.equal(made, 1)
-    const replacement = Session.create('replacement')
+    const replacement = createSession('replacement')
     replacement.append('request/header', { header })
     replacement.append('system/message', { turn: 1, step: 1, message: system }, { surfaceOp: 'append' })
     replacement.append('user/message', handoff, { surfaceOp: 'append' })

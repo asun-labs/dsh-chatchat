@@ -1,5 +1,10 @@
 import { workerReceipt, workerRequest } from '../../core/runtime/adapter.js'
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import * as sessionApi from '@deepseek-ai/dsh-session'
+
+// DSH 0.3 moved both record helpers to the session store.
+const { appendPluginRecord, pluginRecordOf } = typeof sessionApi.appendPluginRecord === 'function'
+  ? sessionApi
+  : await import('@deepseek-ai/dsh-session-store')
 
 const REQUEST_RECORD = 'plugin:dsh-chatchat/worker-request'
 export const recordWorkerRequest = (session, request) => appendPluginRecord(session, REQUEST_RECORD, request)
