@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from './runtime-profile.mjs'
 import { TEAM_TOOLS } from '../src/host/constants.js'
+import { toolSchemas } from '../src/host/tool-schemas.js'
 import { fakeContext } from './fake-ctx.js'
 
 // tools.js keeps the DSH names a Bot Session never serves in one place; the
@@ -181,6 +182,53 @@ const until = async (check, ms = 3000) => {
 const hasShowView = (host, id) => host.scoped.some(entry => entry.sessionId === id && entry.name === 'show_view')
 const denied = (host, id) => host.restricted.some(entry => entry.sessionId === id && entry.deny.includes('ask_user_question'))
 const scopedNames = (host, id) => host.scoped.filter(entry => entry.sessionId === id).map(entry => entry.name)
+
+test('DSH 0.3 projects scoped definitions without forwarding executable fields to the model', () => {
+  const agent = { id: 'scope' }
+  const parameters = { type: 'object', properties: {} }
+  const tools = {
+    getAll(viewer) {
+      assert.equal(viewer, agent)
+      return [{ name: 'read', description: 'Read', parameters, execute() {}, output: {}, deferLoading: true }]
+    },
+  }
+  const [schema] = toolSchemas(tools, agent)
+  assert.equal(schema.name, 'read')
+  assert.deepEqual(schema.parameters, parameters)
+  assert.notEqual(schema.parameters, parameters)
+  assert.equal('execute' in schema, false)
+  assert.equal('output' in schema, false)
+})
+
+test('DSH 0.3 applies the selected model and masks tools before the first Bot reply', async t => {
+  const host = start()
+  t.after(host.stop)
+  const { ctx } = host
+  delete ctx.tools.schemas
+  const views = []
+  ctx.tools.getAll = agent => {
+    views.push(agent)
+    return ['ask_user_question', 'read', 'mcp__hidden__list'].map(name => ({
+      name, description: name, parameters: { type: 'object' }, execute() {},
+    }))
+  }
+  ctx.llm.listProviders = () => [{ id: 'example' }]
+  ctx.llm.listModels = async () => [{ id: 'chosen' }]
+  const selections = []
+  ctx.sessionController.selectModel = async route => { selections.push(route) }
+  await rt.load()
+  const bot = rt.botOf('a')
+  bot.model = 'example/chosen'
+  rt.connectorOffFor = () => ['mcp__hidden__']
+  await rt.resolveAgent('a')
+  await rt.applyModel(bot, { force: true })
+  assert.equal(bot.appliedModel, bot.model)
+  assert.ok(selections.some(r => r.sessionId === 'a' && r.provider === 'example' && r.model === 'chosen'))
+  assert.ok(views.includes(host.agentOf('a')))
+  assert.ok(denied(host, 'a'))
+  assert.ok(host.restricted.some(r => r.sessionId === 'a' && r.deny.includes('mcp__hidden__list')))
+  assert.ok(!host.restricted.some(r => r.deny.includes('read')))
+})
 
 test('a Bot Session gets every team tool in its own scope', async (t) => {
   const host = start()
