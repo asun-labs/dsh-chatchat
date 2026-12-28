@@ -72,6 +72,8 @@ https://github.com/asun-labs/dsh-chatchat/releases/download/v0.1.18/dsh-chatchat
 
 > **升级说明：** 当前 tarball 安装不支持原生自动查新或一键升级。先停用并移除旧包，再安装明确的新版本；停用不删除 Bot 数据。完整说明见 [安装与升级](docs/installation.md)。
 
+在 DSH 桌面端或 Seal 的 Bot 会话右侧打开网页后，可以直接让 Bot 阅读当前页面、填写普通文本、点击、滚动或切换已打开的浏览器标签。插件通过 `sidebar_browser` 操作当前会话的 WebView，登录及验证码请手动完成。普通网页端的跨域 iframe 不支持此操作。
+
 语音、浏览器、MCP 与 Computer Use 等能力，需要宿主提供相应服务并完成授权。ChatChat 是插件，不是独立桌面安装器。
 
 ## 按需继续了解
