@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from './runtime-profile.mjs'
-import { TEAM_TOOLS } from '../src/host/constants.js'
+import { TEAM_TOOLS as CORE_TEAM_TOOLS } from '../src/host/constants.js'
 import { toolSchemas } from '../src/host/tool-schemas.js'
 import { fakeContext } from './fake-ctx.js'
+
+const TEAM_TOOLS = [...CORE_TEAM_TOOLS, 'sidebar_browser']
 
 // tools.js keeps the DSH names a Bot Session never serves in one place; the
 // assemble must add none of them.

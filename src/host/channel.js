@@ -159,7 +159,7 @@ export function install(rt) {
   rt.captureBotSnapshot = () => ({ ...stateView(liveAnswer()), streaming: rt.feedSnapshot?.() ?? { coverage: 'since-subscribe', streams: [] } })
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['file-info', 'file-download-open', 'file-download-chunk', 'file-close', 'sync-info', 'sync-open', 'sync-page', 'sync-events', 'sync-close', 'remote-state', 'runtime-status', 'terminal-list', 'terminal-attach', 'terminal-poll', 'terminal-close', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models'])
+  const READS = new Set(['file-info', 'file-download-open', 'file-download-chunk', 'file-close', 'sync-info', 'sync-open', 'sync-page', 'sync-events', 'sync-close', 'remote-state', 'runtime-status', 'terminal-list', 'terminal-attach', 'terminal-poll', 'terminal-close', 'state', 'models', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'run-stats', 'room-progress', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'sidebar-wait', 'sidebar-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models'])
   const HANDOVER_WRITES = new Set(['file-close', 'remote-stop', 'terminal-close', 'browser-result', 'diagnostics-clear', 'update-install', 'dsh-update-install', 'approval-answer'])
   const CONTINUATIONS = new Set(['file-upload-chunk', 'file-upload-finish', 'file-close', 'remote-stop', 'remote-revoke-device', 'approval-answer', 'answer-question', 'view-reply', 'dismiss-question', 'dismiss-view', 'stop-member-work', 'stop-room-work', 'browser-result', 'browser-stop', 'browser-takeover', 'browser-give-back', 'side-cancel', 'side-close', 'terminal-close', 'secret-set', 'secret-allow', 'secret-cancel', 'connector-sign-in-code', 'connector-cancel', 'connector-request-cancel', 'mail-send-answer', 'mail-sign-in-code', 'capability-approve'])
 
@@ -652,6 +652,13 @@ export function install(rt) {
           return ok(rt.dshUpdateStart?.())
         case 'repo-stars':
           return ok(await rt.repoStars())
+        case 'sidebar-wait': {
+          if (typeof body.sessionId !== 'string' || !rt.isBotSession(body.sessionId)) return ok({ unavailable: true })
+          return ok(await rt.sidebarBrowser.wait(body.sessionId, signal, identityBoundary.capture()))
+        }
+        case 'sidebar-result':
+          rt.sidebarBrowser.result(body.id, body.value)
+          return ok(true)
         // The Desktop window's long poll for read_browser, and its answers.
         case 'browser-wait': {
           if (rt.browserChannel === undefined) return fail('Bot browsers are off on this host', 'bot/browser-off')

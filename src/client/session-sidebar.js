@@ -5,10 +5,23 @@ export function createBotSidebarSession(ctx) {
   const source = createSource(null)
   ctx.provide('sidebarSessionPanel', source)
   return {
+    source,
     bind(sessionId) {
-      const binding = sessionId ? { panelId: 'seal-dot', sessionId } : null
+      let binding = sessionId ? { panelId: 'seal-dot', sessionId } : null
       source.set(binding)
-      return () => { if (source.getSnapshot() === binding) source.set(null) }
+      // Cold start can mount the Office session after ChatChat's first selection.
+      const frame = binding && globalThis.requestAnimationFrame?.(() => {
+        if (source.getSnapshot() !== binding || ctx.layout?.panelInfo?.getSnapshot().activePanelId !== binding.panelId) return
+        const sidebar = ctx.get('sidebarRight')
+        if (sidebar?.mounted && sidebar.mounted.getSnapshot() !== sessionId) {
+          binding = { ...binding }
+          source.set(binding)
+        }
+      })
+      return () => {
+        if (frame != null) globalThis.cancelAnimationFrame(frame)
+        if (source.getSnapshot() === binding) source.set(null)
+      }
     },
     toggle() {
       const sidebar = ctx.get('sidebarRight')

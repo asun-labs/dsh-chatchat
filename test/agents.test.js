@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from './runtime-profile.mjs'
-import { TEAM_TOOLS } from '../src/host/constants.js'
+import { TEAM_TOOLS as CORE_TEAM_TOOLS } from '../src/host/constants.js'
 import { fakeContext } from './fake-ctx.js'
+
+const TEAM_TOOLS = [...CORE_TEAM_TOOLS, 'sidebar_browser']
 
 const flush = async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve() }
 

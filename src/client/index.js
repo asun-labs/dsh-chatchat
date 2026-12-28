@@ -7,6 +7,7 @@ import { createElement as h } from 'react'
 import { installStandaloneShell, installStandaloneLauncher } from './standalone-shell.jsx'
 import { installFrameWatch } from './frame-watch.js'
 import { registerPanel } from './integration.jsx'
+import { serveSidebar } from './sidebar-browser.js'
 import { createBotSidebarSession } from './session-sidebar.js'
 import { EmbeddedBotPanel, installEmbeddedShell } from './embedded-shell.jsx'
 import { historyFilesSlot, installHistoryDeliveries } from './history-deliveries.js'
@@ -766,6 +767,7 @@ export function apply(ctx, integration = {}) {
   const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, browserPages, browserTabs, browserHolds, surface, update, frame, sidebarPref } })
   const sidebarSession = createBotSidebarSession(ctx)
   actions.bindSidebarSession = sidebarSession.bind
+  ctx.effect(() => serveSidebar(ctx, sidebarSession.source, call), 'chatchat: serve current sidebar')
   actions.toggleWorkbar = sidebarSession.toggle
   installSharedSettings(ctx, actions, integration)
   const botSurface = installEmbeddedShell(ctx, { face, view: embeddedView, frame, sidebarPref, actions })
