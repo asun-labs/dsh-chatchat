@@ -1,10 +1,10 @@
 // Modified by DSH ChatChat contributors. See MODIFICATIONS.md.
 // Modifications Copyright (c) 2026 DSH ChatChat contributors.
 
-import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { inkFill } from './inks.js'
-import { isMainOf, sealAgentSessions } from './sources.js'
+import { isMainOf, officeSessionRows } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
@@ -480,6 +480,12 @@ const bootHint = () => {
     : t('The Bot team could not start. {error}. The engine’s startup output — its console, or the app’s startup error box — has the cause.', { error: last })
 }
 
+function useWorkspaceField(source, field) {
+  // The host workspace list keeps subscribers on the instance.
+  const subscribe = useMemo(() => source ? source.subscribe.bind(source) : NO_SUBSCRIBE, [source])
+  return useSyncExternalStore(subscribe, source ? () => source.getSnapshot()[field] : NO_SNAPSHOT, NO_SNAPSHOT)
+}
+
 export function TeamSidebar(props) {
   const { wide, embedded = false, useRoster, useUi, useSessions, actions } = props
   const listRef = useRef(null)
@@ -526,13 +532,52 @@ export function TeamSidebar(props) {
     () => sidebarGroups(order, sections), [order, sections],
   )
   const main = roster.byId[roster.mainBotId]
-  const sealSessionsJson = useSessions(list => JSON.stringify(sealAgentSessions(list, roster, actions.teamSessionIds?.()).map(row => ({
-    id: row.id, title: row.blank ? '' : (row.displayTitle ?? row.title ?? ''), at: row.updatedAt ?? row.createdAt ?? 0,
-  }))))
+  // The embedded Bot surface projects mainView onto its selected Bot. Use the
+  // original host list for the office draft and the projected list for highlighting.
+  const archived = useWorkspaceField(actions.workspaceList, 'archivedSessionIds')
+  const filter = useWorkspaceField(actions.workspaceView?.(), 'archivedFilter')
+  const sealSessionsJson = useSessions(list => JSON.stringify(officeSessionRows(
+    props.officeList ?? list, roster, actions.teamSessionIds?.(), archived, filter,
+  )))
   const sealSessions = JSON.parse(sealSessionsJson)
-  const sealActive = useSessions(list => (list.ids ?? []).find(id =>
-    !actions.teamSessionIds?.().has(id) && !roster.byId[id] && !roster.roomsById[id] && !roster.agentOf[id] && (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? '')
+  const sealActive = useSessions(list => sealSessions.find(row => list.byId[row.id]?.retainedBy?.mainView > 0)?.id ?? '')
+  const brand = currentBrand()
+  const officeLabel = brand.id === 'seal' ? '办公会话' : brand.agentName
   const [sealOpen, setSealOpen] = useState(true)
+  const selectedId = props.selectedSessionId ?? sealActive
+  const activeKind = roster.roomsById[selectedId] ? 'rooms' : sealActive && selectedId === sealActive ? 'agent' : 'bots'
+  const [tab, setTab] = useState(activeKind)
+  const tabs = [['bots', 'Bots'], ['rooms', '群聊'], ['agent', officeLabel]]
+  const positions = useRef({})
+  const tabGroup = useId()
+  useEffect(() => { setTab(activeKind) }, [activeKind, selectedId])
+  useEffect(() => {
+    if (renameSection) setTab(roomSections.some(section => section.id === renameSection) ? 'rooms' : 'bots')
+  }, [renameSection])
+  useLayoutEffect(() => {
+    if (listRef.current && wideContent) listRef.current.scrollTop = positions.current[tab] ?? 0
+  }, [tab, wideContent])
+  const chooseTab = kind => {
+    if (listRef.current) positions.current[tab] = listRef.current.scrollTop
+    setTab(kind)
+  }
+  const switcher = wideContent && h('div', { role: 'tablist', className: 'bt-kind-tabs', 'aria-label': '会话分类' },
+    tabs.map(([kind, label], index) => h('button', {
+      key: kind, type: 'button', role: 'tab', id: tabGroup + kind, 'aria-controls': tabGroup + '-' + kind,
+      'aria-selected': kind === tab, tabIndex: kind === tab ? 0 : -1, title: label,
+      onClick: () => chooseTab(kind),
+      onKeyDown(event) {
+        const next = { ArrowLeft: (index + 2) % 3, ArrowRight: (index + 1) % 3, Home: 0, End: 2 }[event.key]
+        if (next === undefined) return
+        event.preventDefault()
+        event.stopPropagation()
+        chooseTab(tabs[next][0])
+        event.currentTarget.parentElement.children[next].focus()
+      },
+    }, label)))
+  const panelProps = kind => wideContent ? {
+    role: 'tabpanel', hidden: tab !== kind, id: tabGroup + '-' + kind, 'aria-labelledby': tabGroup + kind,
+  } : {}
   const glideKey = useMemo(
     () => `${sections.map(s => `${s.id}:${s.collapsed ? 1 : 0}`).join(',')}|${order.map(entry => `${entry.item.id}:${entry.item.sectionId ?? ''}`).join(',')}`,
     [sections, order],
@@ -821,9 +866,10 @@ export function TeamSidebar(props) {
     onDragOver: event => onDragOverSec(event, target),
     onDrop: event => onDropSec(event, null),
   }, entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)))
-  const renderSections = groupSections => groupSections.map(section => h(SectionBlock, {
+  const renderSections = (groupSections, kind) => groupSections.map(section => h(SectionBlock, {
     key: section.id, section,
-    entries: order.filter(entry => entry.item.sectionId === section.id),
+    entries: order.filter(entry => entry.item.sectionId === section.id &&
+      (!wideContent || (kind === 'rooms') === (entry.kind === 'room'))),
     rowProps, markedUnread, renaming: renameSection === section.id,
     dropTarget, onDragStart, onDragOverSec, onDropSec,
   }))
@@ -831,33 +877,35 @@ export function TeamSidebar(props) {
     top,
     wideContent && roster.readOnly ? h('div', { className: 'bt-hint bt-read-only', role: 'status' }, hostText(roster.readOnly)) : null,
     mainTile,
+    switcher,
     h('div', {
       ref: listRef, className: 'bt-list', role: 'region', 'aria-label': t('Bot list'),
       onDragEnd: () => { setDragId(null); setDropTarget(null) },
       onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropTarget(null) },
     },
-      embedded ? h('section', { className: 'bt-kind-group', 'aria-label': 'Bots' },
-        wideContent ? h('div', { className: 'bt-kind-title' }, 'Bots') : null,
+      embedded || wideContent ? h('section', { className: 'bt-kind-group', 'aria-label': 'Bots', ...panelProps('bots') },
         renderLooseEntries(botEntries, '__bots__'),
-        renderSections(botSections)) : null,
-      embedded ? h('section', { className: 'bt-kind-group', 'aria-label': '群聊' },
-        wideContent ? h('div', { className: 'bt-kind-title' }, '群聊') : null,
+        renderSections(botSections, 'bots'),
+        wideContent && !botEntries.length && !botSections.length ? h('div', { className: 'bt-kind-empty' }, '暂无其他 Bot') : null) : null,
+      embedded || wideContent ? h('section', { className: 'bt-kind-group', 'aria-label': '群聊', ...panelProps('rooms') },
         renderLooseEntries(roomEntries, '__rooms__'),
-        renderSections(roomSections)) : null,
-      !embedded && sections.length > 0 && wideContent
-        ? renderLooseEntries(ungrouped, '__none__')
-        : !embedded ? ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)) : null,
-      !embedded ? renderSections(sections) : null,
-      h('section', { className: 'bt-seal-folder', 'aria-label': currentBrand().agentName },
-        h('button', { type: 'button', className: 'bt-seal-folder-head', 'aria-label': currentBrand().agentName, 'aria-expanded': sealOpen, title: currentBrand().agentName, onClick: () => setSealOpen(open => !open) },
-          h(FolderIcon), wideContent ? h('span', null, currentBrand().agentName) : null,
+        renderSections(wideContent ? sections.filter(s => roster.rooms.some(r => r.sectionId === s.id)) : roomSections, 'rooms'),
+        wideContent && !roster.rooms.length ? h('div', { className: 'bt-kind-empty' }, '暂无群聊') : null) : null,
+      !embedded && !wideContent ? ungrouped.map(entry => renderSidebarEntry(entry, rowProps, markedUnread, onDragStart)) : null,
+      !embedded && !wideContent ? renderSections(sections) : null,
+      h('section', { className: 'bt-seal-folder', 'aria-label': officeLabel, ...panelProps('agent') },
+        wideContent ? (sealSessions.length ? null : h('div', { className: 'bt-kind-empty' }, '暂无会话')) :
+        h('button', { type: 'button', className: 'bt-seal-folder-head', 'aria-label': officeLabel, 'aria-expanded': sealOpen, title: officeLabel, onClick: () => setSealOpen(open => !open) },
+          h(FolderIcon), wideContent ? h('span', null, officeLabel) : null,
           wideContent ? h('span', { className: 'bt-seal-folder-count' }, sealSessions.length) : null),
-        sealOpen && wideContent ? h('div', { className: 'bt-seal-folder-sessions' },
+        wideContent ? h('div', { className: 'bt-seal-folder-sessions' },
           sealSessions.map(session => h('button', { key: session.id, type: 'button', className: 'bt-agent-sub-row',
             'aria-current': sealActive === session.id ? 'page' : undefined,
+            disabled: session.archived, title: session.archived ? '已归档，请先在办公模式中取消归档' : undefined,
             onClick: () => actions.openAgentSession(session.id),
           }, h('span', { className: 'bt-agent-sub-title' }, session.title || t('New session')),
           h('span', { className: 'bt-agent-sub-time' }, session.at > 0 ? relativeShort(session.at) : '')))) : null)),
+    wideContent && props.SidebarFooter ? h(props.SidebarFooter, { sessionId: selectedId }) : null,
     foot)
   if (embedded) return content
   return h(Fragment, null,
@@ -1328,7 +1376,8 @@ export const SIDEBAR_CSS = `
 .bt-agent-sub[data-open]{grid-template-rows:1fr}
 .bt-agent-sub-in{overflow:hidden;min-height:0;margin-left:44px}
 .bt-agent-sub-row{display:flex;align-items:center;gap:8px;width:100%;padding:5px 10px 5px 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
-.bt-agent-sub-row:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-agent-sub-row:disabled{opacity:.55;cursor:default}
+.bt-agent-sub-row:enabled:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-agent-sub-row[aria-current=page]{background:var(--bt-hover);color:var(--bt-ink);font-weight:500}
 .bt-seal-folder{margin-top:14px;padding:0 6px}
 .bt-seal-folder-head{display:flex;align-items:center;gap:9px;width:100%;min-height:38px;padding:6px 8px;border:0;border-radius:9px;background:transparent;color:var(--bt-ink-2);font:600 13px var(--bt-font);text-align:left;cursor:pointer}
@@ -1348,10 +1397,16 @@ export const SIDEBAR_CSS = `
 @keyframes bt-agent-row-in{from{opacity:0;filter:blur(4px)}to{opacity:1;filter:blur(0)}}
 @media (prefers-reduced-motion:reduce){.bt-agent-sub{transition:none}.bt-agent-sub .bt-agent-sub-row{animation:none}}
 .bt-kind-group{display:flex;flex-direction:column;min-width:0}
-.bt-kind-group+.bt-kind-group{margin-top:16px}
-.bt-kind-title{margin:8px 0 5px;padding:0 10px;color:var(--bt-ink-2);font-size:12px;font-weight:600;line-height:18px;letter-spacing:.02em}
+.bt-kind-tabs{display:grid;grid-template-columns:1fr 1fr 1.55fr;flex:none;margin:8px 12px 5px;border-bottom:1px solid var(--bt-line);gap:3px}
+.bt-kind-tabs button{font:inherit;font-size:13px;font-weight:550;min-width:0;padding:9px 3px;border:0;border-radius:7px 7px 0 0;background:none;color:var(--bt-ink-2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-kind-tabs button:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-kind-tabs button[aria-selected=true]{color:var(--bt-ink);box-shadow:inset 0 -2px var(--bt-accent)}
+.bt-kind-tabs button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-list>[role=tabpanel][hidden]{display:none}
+.bt-list>[role=tabpanel]{flex:none;margin-top:0}
+.bt-kind-empty{font-size:13px;padding:22px 0;text-align:center;color:var(--bt-ink-2)}
 .bt-kind-group .bt-sec{margin-top:4px}
-.bt-kind-group+.bt-seal-folder{margin-top:18px}
+.bt-rail .bt-kind-group+.bt-seal-folder{margin-top:18px}
 
 /* Sidebar sections: collapsible header with a 3D character pile and live status when
    folded, active conversation peek, drag-and-drop highlight, and 88px rail cluster. */

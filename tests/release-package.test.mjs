@@ -74,7 +74,7 @@ test('precompiled tarball loads through native DSH bundle selection without comp
     ctx.provide('profileContext')
     ctx.provide('loader')
     writeFileSync(selected.patchPath, '[]\n')
-    ctx.set('profileContext', { ...selected, installAnchor: anchor, cwd: home, home, overlays: [], startedBundles: ['dsh-chatchat'] })
+    ctx.set('profileContext', { ...selected, installAnchor: anchor, cwd: home, home, overlays: [], overlayPaths: [], startedBundles: ['dsh-chatchat'] })
     ctx.set('loader', { entries: () => [] })
     const manager = new PluginManager(ctx, PluginManager.Config({}))
     const bundle = (await manager.listBundles()).find(bundle => bundle.name === 'dsh-chatchat')

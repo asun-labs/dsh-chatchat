@@ -483,6 +483,10 @@ export function apply(ctx, integration = {}) {
     // or the click appears to do nothing.
     isAgentSession: id => isAgentSessionId(id),
     teamSessionIds,
+    workspaceList: workspaces?.list,
+    // ui-workspace exposes the same view instance to all workspace browser mounts.
+    workspaceView: () => ctx.slots.entries('sidebar.workspaces')
+      .find(entry => entry.store?.spec?.actions?.setArchivedFilter)?.store.create(),
     openSession: (id) => {
       // A DSH Agent Session id lands on the plain surface, not the Bot skin.
       if (isAgentSessionId(id)) return actions.openAgentSession(id)
@@ -768,8 +772,8 @@ export function apply(ctx, integration = {}) {
   actions.mountSurface = botSurface.mount
   actions.enterBotSurface = botSurface.enter
   actions.leaveBotSurface = botSurface.leave
-  function DotPanel({ Sidebar, HeaderTools, onLeaveOfficeMode, standalone }) {
-    return h(EmbeddedBotPanel, { Sidebar, HeaderTools, onLeaveOfficeMode, standalone, actions })
+  function DotPanel({ Sidebar, HeaderTools, SidebarFooter, onLeaveOfficeMode, standalone }) {
+    return h(EmbeddedBotPanel, { Sidebar, HeaderTools, SidebarFooter, onLeaveOfficeMode, standalone, actions })
   }
   if (!standalone) registerPanel(ctx, { id: 'seal-dot', label: 'Bot', order: 15, icon: 'superagent', description: `${currentBrand().botName} 团队智能体与群聊`, officeModeTitle: currentBrand().botName }, DotPanel, integration)
   if (standalone) {

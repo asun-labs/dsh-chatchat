@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
-import { desktopRequire } from './test-environment.mjs'
+import { nativeSlotCore, desktopRequire } from './test-environment.mjs'
 
 const require = createRequire(import.meta.url)
-const { SlotCore } = await import(pathToFileURL(desktopRequire.resolve('@deepseek-ai/dsh-client-ui-slots')).href)
+const SlotCore = nativeSlotCore()
 const result = await build({ entryPoints: ['src/client/session-panels.jsx'], bundle: true, write: false,
   format: 'cjs', platform: 'node', external: ['react'], logLevel: 'silent' })
 const module = { exports: {} }

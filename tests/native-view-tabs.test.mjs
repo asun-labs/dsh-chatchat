@@ -35,6 +35,8 @@ test('native chat stays visible when a Bot retains a legacy trajectory or develo
       IconEllipsisOutlineRegular: () => '…',
       Menu: ({anchor, open, children}) => h(react.Fragment, null, anchor, open ? h('div', {role:'menu'}, children) : null),
     }
+    const _deepseek_ai_dsh_client_ui_primitives_client = _deepseek_ai_dsh_client_ui_primitives
+    ${code.optionalFunction('restoredViewRequest')}
     ${['resolveActiveView', 'deriveAncestry', 'equalBreadcrumbs', 'labelNeedsTooltip', 'ViewTabLabel', 'ViewsMoreMenu', 'ConversationSessionHeader', 'conversationPhase', 'DefaultConversationViews'].map(name => code.function(name)).join('\n')}
     const stores = { bot: createSource({view:'chat'}), room: createSource({view:'chat'}) }
     const pins = createSource(['debug'])
@@ -61,7 +63,7 @@ test('native chat stays visible when a Bot retains a legacy trajectory or develo
       }
       const views = {
         ...props, useSession:pick=>pick({blank:false}), useConversation:pick=>pick({}),
-        useInspectCall:pick=>pick(undefined), bindDraftPersistence:()=>()=>{}, inputActions:{persistDraft(){}},
+        useInspectCall:pick=>pick(undefined), useInspectRequest:pick=>pick(undefined), bindDraftPersistence:()=>()=>{}, inputActions:{persistDraft(){}},
         actions:{setDraft(){},completeViewRequest(){}},
         renderSlot:(_name,_owner,options)=>h('section',{'aria-label':'当前视图'},options.only),
       }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import semver from 'semver'
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +15,22 @@ const packageName = specifier => specifier.startsWith('@') ? specifier.split('/'
 const codeFiles = directory => readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
   const file = join(directory, entry.name)
   return entry.isDirectory() ? codeFiles(file) : /\.(?:js|jsx)$/.test(entry.name) ? [file] : []
+})
+
+test('host metadata accepts the tested DSH versions and matches the packaged shrinkwrap', () => {
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).packages['']
+  assert.deepEqual(lock.engines, manifest.engines)
+  assert.deepEqual(lock.peerDependencies, manifest.peerDependencies)
+  for (const version of ['0.2.2-rc.3', '0.3.0-rc.2', '0.3.0-rc.4']) {
+    assert.ok(semver.satisfies(version, manifest.engines.dsh), version)
+    for (const [name, range] of Object.entries(manifest.peerDependencies)) {
+      if (!name.startsWith('@deepseek-ai/dsh')) continue
+      if (name === '@deepseek-ai/dsh-session-store' && version === '0.2.2-rc.3') continue
+      assert.ok(semver.satisfies(version, range), name + ' ' + version)
+    }
+  }
+  assert.ok(semver.satisfies('4.2.1', manifest.peerDependencies['@deepseek-ai/cordis']))
+  assert.ok(semver.satisfies('1.63.0-alpha-2026-08-31', manifest.peerDependencies.playwright))
 })
 
 test('production source imports stay inside the package and declare every static dependency', () => {
@@ -52,6 +69,7 @@ test('test build hook resolves from nested ESM and CommonJS callers and keeps fi
       '--import', new URL('../test/harness-resolve.mjs', import.meta.url).href,
       '--input-type=module', '--eval', `
         import assert from 'node:assert/strict'
+import semver from 'semver'
         import { createRequire } from 'node:module'
         const { build } = ${loader}
         const result = await build({ stdin: { contents: 'export default __SEAL_DOT_ICON__' }, write: false, format: 'esm' })

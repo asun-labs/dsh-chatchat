@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { install as installBotPrompt } from '../src/host/prompt.js'
 
-const fromDesktop = name => import(pathToFileURL(desktopRequire.resolve(name)).href)
+const fromDesktop = async name => import(pathToFileURL(desktopRequire.resolve(name)).href)
 
 test('native Team policy is opt-in for ordinary sessions while Bot requests keep their own identity', async t => {
   const [{ Context }, { default: SystemPrompt, renderContextSections, renderPrompt }, { default: ToolRuntime }, { createScope }, nativeTeam, nativeExecutor] = await Promise.all([
@@ -13,10 +13,21 @@ test('native Team policy is opt-in for ordinary sessions while Bot requests keep
     fromDesktop('@deepseek-ai/dsh-tools'),
     fromDesktop('@deepseek-ai/dsh-scope'),
     fromDesktop('@deepseek-ai/dsh-tool-agent-team'),
-    fromDesktop('@deepseek-ai/dsh-tool-executor-native'),
+    fromDesktop('@deepseek-ai/dsh-tool-executor-native').catch(error => {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error
+      return fromDesktop('@deepseek-ai/dsh-tool-registry-native')
+    }),
   ])
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  if (SystemPrompt.inject?.includes('sessionProjections')) {
+    const { default: Projections } = await fromDesktop('@deepseek-ai/dsh-session-projection')
+    if (Projections.inject?.includes('sessionData')) {
+      const { MemorySessionDataService } = await fromDesktop('@deepseek-ai/dsh-agent-loop-testkit')
+      await ctx.plugin(MemorySessionDataService)
+    }
+    await ctx.plugin(Projections)
+  }
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(nativeExecutor)

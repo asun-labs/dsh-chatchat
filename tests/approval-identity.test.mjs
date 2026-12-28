@@ -3,10 +3,11 @@ import { test } from 'node:test'
 import { install } from '../src/host/approvals.js'
 import { fakeContext } from '../test/fake-ctx.js'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore from '@deepseek-ai/dsh-session'
+import * as sessionApi from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { desktopRequire } from './test-environment.mjs'
 
+const SessionStore = sessionApi.default ?? (await import('@deepseek-ai/dsh-session-store')).default
 const { ApprovalService } = desktopRequire('@deepseek-ai/dsh-user-approval')
 
 function harness(config = {}) {
@@ -67,7 +68,12 @@ test('Native ApprovalService records a cancelled audit decision when a late nati
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(ApprovalService, { policy: 'ask' })
     ctx.provide('hostIdentity', { getSession: () => current })
-    const session = ctx.sessions.create('native-approval-account-fixture')
+    const id = 'native-approval-account-fixture'
+    const session = typeof ctx.sessions.create === 'function' ? ctx.sessions.create(id) : await (async () => {
+      const { MemorySessionDataService, createLiveSession } = await import('@deepseek-ai/dsh-agent-loop-testkit')
+      await ctx.plugin(MemorySessionDataService)
+      return createLiveSession(ctx, { id })
+    })()
     const agent = { session }
     ctx.on('session/event', (_session, event) => { events.push(event) })
     const rt = { ctx, config: { integrated: true, identityService: 'hostIdentity' }, groupOwners: new Map(), chatOwners: new Map([[session.id, 'bot']]), warn() {} }

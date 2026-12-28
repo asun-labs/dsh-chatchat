@@ -20,6 +20,7 @@ export function nativeCode(source) {
   }
   const functionNode = name => find(node => ts.isFunctionDeclaration(node) && node.name?.text === name, `function ${name}`)
   return {
+    optionalFunction: name => source.includes('function ' + name + '(') ? functionNode(name).getText(file) : '',
     function: name => functionNode(name).getText(file),
     prefix(name, until) {
       const node = functionNode(name)
@@ -34,9 +35,9 @@ export function nativeCode(source) {
     method: name => find(node => ts.isMethodDeclaration(node) && node.name.getText(file) === name,
       `method ${name}`).getText(file),
     css(marker) {
-      return find(node => ts.isVariableDeclaration(node)
-        && node.initializer && (ts.isStringLiteral(node.initializer) || ts.isNoSubstitutionTemplateLiteral(node.initializer))
-        && node.initializer.text.includes(marker), `CSS containing ${marker}`).initializer.text
+      // Newer Client bundles move styles from declarations into per-file text factories.
+      return find(node => (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+        && node.text.includes(marker), `CSS containing ${marker}`).text
     },
   }
 }

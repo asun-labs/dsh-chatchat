@@ -47,7 +47,7 @@ const layout = `
 .seal-bot-sidebar{position:relative}
 `
 
-export function EmbeddedBotPanel({ Sidebar, HeaderTools, onLeaveOfficeMode, standalone = false, actions }) {
+export function EmbeddedBotPanel({ Sidebar, HeaderTools, SidebarFooter, onLeaveOfficeMode, standalone = false, actions }) {
   const [sidebar, setSidebar] = useState(null)
   const [chat, setChat] = useState(null)
   // Bot 独立模式只随整个页面进入/离开。
@@ -57,8 +57,8 @@ export function EmbeddedBotPanel({ Sidebar, HeaderTools, onLeaveOfficeMode, stan
   }, [actions])
   useLayoutEffect(() => {
     if (!sidebar || !chat) return undefined
-    actions.mountSurface({ sidebar, chat, HeaderTools, standalone, onLeave: onLeaveOfficeMode })
-  }, [sidebar, chat, HeaderTools, standalone, actions, onLeaveOfficeMode])
+    actions.mountSurface({ sidebar, chat, HeaderTools, SidebarFooter, standalone, onLeave: onLeaveOfficeMode })
+  }, [sidebar, chat, HeaderTools, SidebarFooter, standalone, actions, onLeaveOfficeMode])
   return <>
     <Sidebar><aside className="seal-bot-sidebar" ref={setSidebar} aria-label="Bot 与群聊" /></Sidebar>
     <div className="seal-bot-layout">
@@ -145,7 +145,7 @@ export function installEmbeddedShell(ctx, { face, view, frame, sidebarPref, acti
       <style>{layout}</style>
       {createPortal(<>
         {!seat.standalone && (!wide || !seat.HeaderTools) && back}
-        <TeamSidebar {...portable} selectedSessionId={sessionId} wide={wide} embedded={!seat.standalone} HeaderTools={seat.HeaderTools} leadingTool={back} />
+        <TeamSidebar {...portable} officeList={list} selectedSessionId={sessionId} wide={wide} embedded={!seat.standalone} SidebarFooter={seat.SidebarFooter} HeaderTools={seat.HeaderTools} leadingTool={back} />
       </>, seat.sidebar)}
       {sessionId !== undefined ? createPortal(<SessionContent key={sessionId} sessionId={sessionId} Provider={Provider} renderSlot={props.renderSlot} />, seat.chat) : null}
       <Overlays {...portable} embedded={!seat.standalone} renderSessionPanel={(id, panelView) =>

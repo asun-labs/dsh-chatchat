@@ -23,13 +23,13 @@ const ctx = fakeContext({ services: { attachments: {
   readImageRequest: async (input, target, signal) => {
     signal?.throwIfAborted()
     assert.deepEqual(input, ref)
-    assert.deepEqual(target, { width: 1, height: 1, maxBytes: bytes.length })
+    assert.deepEqual(target, adapter.imageRequestTarget(activeProvider, 'default', ref))
     if (!readable) throw Object.assign(new Error('Fixture image is missing'), { code: 'ATTACHMENT_NOT_FOUND' })
     reads++
     return { data: bytes, mediaType: 'image/png', width: 1, height: 1 }
   },
 } } })
-let adapter
+let adapter, activeProvider
 ctx.llm.registerAdapter = (_routes, value) => { adapter = value; return Object.assign(() => {}, { replace() {} }) }
 const bots = Object.fromEntries(Object.entries(routes).map(([id, [, route]]) => [id, { id, model: `${route}/default`, permission: 'danger-full-access' }]))
 const rt = { ctx, home, state: { bots }, groupOwners: new Map(), teamTools: [], selfOf: id => id, botOf: id => bots[id], roomOf: () => undefined,
@@ -41,6 +41,7 @@ const run = options => Array.fromAsync(adapter.stream(options))
 const captured = kind => readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(call => call.engine === kind)
 try {
   for (const [kind, [, provider]] of Object.entries(routes)) {
+    activeProvider = provider
     assert((await adapter.resolveModel(provider, 'default')).inputModalities.includes('image'))
     const options = { sessionId: kind, provider, model: 'default', messages: [user('first', [{ type: 'text', text: 'Look at this' }, image])] }
     await run(options)

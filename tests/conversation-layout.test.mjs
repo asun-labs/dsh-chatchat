@@ -19,7 +19,7 @@ const nativeCss = installed.css(`.${classes.body}{`)
 const functionOf = name => installed.function(name)
 const phase = new Function(`return ${functionOf('conversationPhase')}`)()
 const resolveView = new Function(`return ${functionOf('resolveActiveView')}`)()
-const NativeViews = new Function('react', 'react_jsx_runtime', 'ConversationRoot_module_css_default', 'resolveActiveView', 'conversationPhase', `return ${functionOf('DefaultConversationViews')}`)(React, jsx, classes, resolveView, phase)
+const NativeViews = new Function('react', 'react_jsx_runtime', 'ConversationRoot_module_css_default', 'resolveActiveView', 'conversationPhase', `${installed.optionalFunction('restoredViewRequest')} return ${functionOf('DefaultConversationViews')}`)(React, jsx, classes, resolveView, phase)
 const NativeContent = new Function('react', 'react_jsx_runtime', 'ConversationRoot_module_css_default', 'clsx', 'ConversationSessionView', 'NoConversationWidthControls', 'WorkspaceChip', 'workspaceLabel', 'workspaceDisplayTitle', `return ${functionOf('ConversationContent')}`)(React, jsx, classes, (...values) => values.filter(Boolean).join(' '), () => null, () => null, () => null, value => value, value => value)
 const shell = readFileSync(new URL('../src/client/embedded-shell.jsx', import.meta.url), 'utf8').match(/const layout = `([\s\S]*?)`/)[1]
 
@@ -28,7 +28,7 @@ function html(kind, sidebarWidth) {
   const session = { blank, awaitingFirstTurn: false, running: false }
   const viewProps = {
     useSession: pick => pick(session), useConversation: pick => pick({ activeTargets: new Set() }),
-    useConversationViews: pick => pick([{ id: 'chat' }]), useStore: pick => pick({ view: 'chat' }), useInspectCall: pick => pick(null),
+    useConversationViews: pick => pick([{ id: 'chat' }]), useStore: pick => pick({ view: 'chat' }), useInspectCall: pick => pick(null), useInspectRequest: pick => pick(null),
     actions: {}, inputActions: { persistDraft() {} }, bindDraftPersistence: () => () => {},
     renderSlot: () => React.createElement('div', { 'data-test-transcript': '', style: { minHeight: kind === 'long' ? 1400 : 80 } }, 'Native view content'),
   }

@@ -1,8 +1,7 @@
-import { desktopRequire } from './test-environment.mjs'
+import { nativeSlotCore, desktopRequire } from './test-environment.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { withHistoryDeliveries, mergeHistoryDeliveries } from '../src/shared/history-deliveries.js'
 import { installHistoryDeliveries, historyFilesSlot } from '../src/client/history-deliveries.js'
@@ -39,7 +38,7 @@ test('prepending an older page never restores an obsolete declaration or duplica
 })
 
 test('history reuses the native tail injection and owns its action alias through late load and HMR', async () => {
-  const {SlotCore}=await import(pathToFileURL(desktop.resolve('@deepseek-ai/dsh-client-ui-slots')).href)
+  const SlotCore = nativeSlotCore()
   const core=new SlotCore()
   core.register({name:'root',children:{
     [historyFilesSlot]:{kind:'single',scope:'session'},
@@ -104,12 +103,16 @@ test('Chromium renders native PDF and Word cards and sends actions to the origin
       fileExtension:path=>path.split('.').at(-1),
       FileTypeIcon:({path,size})=>h('svg',{'data-file-type':path.split('.').at(-1),width:size,height:size}),
     }
+    const _deepseek_ai_dsh_client_ui_primitives_client=_deepseek_ai_dsh_client_ui_primitives
+    ${native.optionalFunction('PresentedFileRow')}
+    ${native.optionalFunction('projectedString')}
+    ${native.optionalFunction('selectSessionDirectory')}
     ${names.map(name=>native.function(name)).join('\n')}
     const dictionary=${native.value('zh')}
     const t=(key,values={})=>Object.entries(values).reduce((text,[name,value])=>text.replaceAll('{'+name+'}',value),dictionary[key]??key)
     window.opens=[];window.previews=[]
     let contribution
-    const injected={useContextMenu:()=>({getTriggerProps:()=>({})}),useSessions:pick=>pick({byId:{old:{cwd:'/old'}}}),
+    const injected={useContextMenu:()=>({getTriggerProps:()=>({})}),useSessions:pick=>pick({projectionsBySession:{},byId:{old:{cwd:'/old'}}}),
       usePresentedOpen:pick=>pick({}),usePresentedHost:pick=>pick({available:true,fileManager:'explorer'}),
       useShowCodeDiff:pick=>pick(false),useChangesSummary:pick=>pick({}),reloadPresentedHost(){},
       openPresented:(...args)=>window.opens.push(args)}

@@ -122,7 +122,8 @@ export function install(rt) {
       const path = attachments.imageHostPath?.(ref)
       const access = path ? { readonlyPath: path } : undefined
       if (block.offloaded) return [{ type: 'text', text: offloadedImageText(ref, access) }]
-      const image = await attachments.readImageRequest(ref, { width: ref.width, height: ref.height, maxBytes: ref.bytes }, signal)
+      // Both CLI adapters inherit DSH's route-independent image limits. Core supplies only the block and signal here.
+      const image = await attachments.readImageRequest(ref, adapter.imageRequestTarget('', '', ref), signal)
       return [
         { type: 'text', text: requestImageHandleText(ref, image, access) },
         { type: 'image', data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType },

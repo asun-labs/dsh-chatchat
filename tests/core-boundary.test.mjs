@@ -30,8 +30,11 @@ test('existing Host entries retain the same core exports and module instances', 
   }
   const client = await import('../src/client/sources.js')
   const clientCore = await import('../src/core/client/sources.js')
-  assert.deepEqual(Object.keys(client), Object.keys(clientCore))
-  for (const key of Object.keys(client)) assert.equal(client[key], clientCore[key])
+  // The Office list projection belongs to the plugin, not the shared Core.
+  const { officeSessionRows, ...shared } = client
+  assert.equal(typeof officeSessionRows, 'function')
+  assert.deepEqual(Object.keys(shared), Object.keys(clientCore))
+  for (const key of Object.keys(shared)) assert.equal(shared[key], clientCore[key])
   for (const name of ['memory-entries', 'memory-search', 'memory-copy', 'memory-pending', 'prompt-context']) {
     const host = await import(`../src/host/${name}.js`)
     const extracted = await import(`../src/core/${name}.js`)
@@ -98,7 +101,8 @@ test('DSH binds its native adapter defaults and typed errors to the same core li
   try {
     assert(adapter instanceof LlmAdapter)
     assert.equal(typeof adapter.prepareCall, 'function')
-    assert.deepEqual(adapter.imageRequestTarget('', '', { width: 20, height: 30, bytes: 40 }), { width: 20, height: 30, maxBytes: 40 })
+    const image = { width: 20, height: 30, bytes: 40 }
+    assert.deepEqual(adapter.imageRequestTarget('', '', image), LlmAdapter.prototype.imageRequestTarget('local-codex-cli', 'default', image))
     assert.throws(() => adapter.engine('missing'), error => error instanceof LlmError && error.code === 'NO_ADAPTER')
   } finally { await adapter.dispose() }
 })

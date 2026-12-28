@@ -6,8 +6,7 @@ import { standaloneSurface, embeddedSurface } from '../src/client/surface.js'
 import React, { act } from 'react'
 import { JSDOM } from 'jsdom'
 import { readFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
-import { desktopRequire, productRoot } from './test-environment.mjs'
+import { nativeSlotCore, desktopRequire, productRoot } from './test-environment.mjs'
 import { nativeCode } from './native-code.mjs'
 import { resolve } from 'node:path'
 
@@ -95,13 +94,14 @@ test('standalone keeps the installed Native settings trigger and body portal for
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const { createRoot } = await import('react-dom/client')
   const reactDom = await import('react-dom'), jsx = await import('react/jsx-runtime')
-  const { SlotCore } = await import(pathToFileURL(desktopRequire.resolve('@deepseek-ai/dsh-client-ui-slots')).href)
+  const SlotCore = nativeSlotCore()
   const stores = desktopRequire('@deepseek-ai/dsh-client-store')
   const native = nativeCode(readFileSync(desktopRequire.resolve('@deepseek-ai/dsh-client-ui-settings-general/client'), 'utf8'))
   const classes = new Function(`return (${native.value('SettingsRoot_module_css_default')})`)()
   // Execute installed SettingsRoot/Panel and its real store. Glyphs, connection and
   // update decorations are unrelated; the trigger and modal are not substituted.
   const api = new Function('react', 'react_dom', 'react_jsx_runtime', '_deepseek_ai_dsh_client_store', '_deepseek_ai_dsh_client_ui_primitives', 'document', 'window', `
+    const _deepseek_ai_dsh_client_ui_primitives_client = _deepseek_ai_dsh_client_ui_primitives;
     const SettingsRoot_module_css_default = ${JSON.stringify(classes)};
     const RECOVERY_CONFIRMATION_MS = ${native.value('RECOVERY_CONFIRMATION_MS')};
     const CONNECTING_MIN_VISIBLE_MS = ${native.value('CONNECTING_MIN_VISIBLE_MS')};
@@ -116,13 +116,17 @@ test('standalone keeps the installed Native settings trigger and body portal for
   core.register({ name: 'root', store: { create: () => ({ getSnapshot: () => ({ layoutInfo: { sidebar: width } }), actions: { setSidebar: value => { width = value } } }) }, children: {
     sidebar: { kind: 'single', scope: 'root' }, 'shell.leading': { kind: 'single', scope: 'root' }, main: { kind: 'keyed', scope: 'root' },
   } }, () => null)
-  const props = { wide: false, reconnect() {}, openDesktopUpdate() {},
+  const props = { wide: false, useDocumentPortal: () => ({ children }) => reactDom.createPortal(children, document.body), reconnect() {}, openDesktopUpdate() {},
     useStore: select => select(React.useSyncExternalStore(listener => state.subscribe(listener), () => state.getSnapshot())), actions: state.actions,
     useConnectionState: select => select('connected'), useSections: select => select([{ id: 'desktop', label: 'Desktop settings' }]),
     useOnboardingSteps: select => select([]), useSessions: select => select({ phase: 'ready', byId: { fixture: { retainedBy: { mainView: 1 }, blank: false } } }),
     useDesktopUpdate: select => select({ presentation: { phase: 'idle' } }), useShortcuts: select => select([]), t: key => key,
+    renderFactorySlot(name, _owner, options) {
+      if (name === 'settings.section.view') return React.createElement('div', { 'data-native-settings-content': '' }, 'Native desktop settings')
+      return options?.fallback
+    },
     renderSlot(name, _owner, options) {
-      if (name === 'settings.launcher') return options.fallback
+      if (options?.fallback) return options.fallback
       if (name === 'settings.trigger' || name === 'settings.close') return React.createElement('span', { 'data-slot': name }, name)
       if (name === 'settings.section') return React.createElement('div', { 'data-native-settings-content': '' }, 'Native desktop settings')
       return null

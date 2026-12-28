@@ -21,16 +21,20 @@ test('Bot trigger menus have opaque native surfaces without changing ordinary me
     await rm(output, { recursive: true, force: true })
   })
   const source = path => JSON.stringify(join(productRoot, path).replaceAll('\\', '/'))
-  const primitives = desktopRequire.resolve('@deepseek-ai/dsh-client-ui-primitives')
+  const legacy = desktopRequire.resolve('@deepseek-ai/dsh-client-ui-primitives')
+  const primitives = (await readFile(legacy, 'utf8')).includes('MENU_TRANSITION_MS')
+    ? legacy : desktopRequire.resolve('@deepseek-ai/dsh-client-ui-primitives/client')
   const native = await readFile(primitives, 'utf8')
   const installed = nativeCode(native)
   const surface = `const MENU_TRANSITION_MS = ${installed.value('MENU_TRANSITION_MS')};\nconst MenuSurface = ${installed.value('MenuSurface')};`
   const cssName = surface.match(/clsx\(([^,]+)\.surface,/)[1]
+  const style = primitives === legacy ? null : installed.value(cssName)
+  const nativeCss = style && installed.css('.' + new Function(`return (${style})`)().surface + '{')
   const entry = join(output, 'fixture.jsx')
   await writeFile(entry, `
     import React, { useState } from ${JSON.stringify(require.resolve('react'))}
     import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))}
-    import { MenuSurface } from ${JSON.stringify(desktopRequire.resolve('@deepseek-ai/dsh-client-ui-primitives'))}
+    import { MenuSurface } from ${JSON.stringify(primitives)}
     import { SHELL_CSS, CONVERSATION_CSS, botOwnCss } from ${source('src/client/styles.js')}
     const style = document.createElement('style')
     style.textContent = botOwnCss(SHELL_CSS) + CONVERSATION_CSS
@@ -51,10 +55,14 @@ test('Bot trigger menus have opaque native surfaces without changing ordinary me
     format: 'iife', platform: 'browser', loader: { '.css': 'local-css' },
     // 执行原组件与原 CSS，避免导入整个图标/代码高亮包的非浏览器依赖。
     plugins: [{ name: 'native-menu-surface', setup(build) {
-      build.onLoad({ filter: /index\.js$/ }, args => args.path === primitives ? {
+      build.onLoad({ filter: /(?:client|index)\.js$/ }, args => args.path === primitives ? {
         contents: `import { Fragment, forwardRef, useId, useRef, useLayoutEffect } from ${JSON.stringify(require.resolve('react'))};
           import { jsx, jsxs } from ${JSON.stringify(require.resolve('react/jsx-runtime'))}; import { createPortal } from ${JSON.stringify(require.resolve('react-dom'))};
-          import clsx from 'clsx'; import ${cssName} from './MenuSurface.module.css';
+          import clsx from ${JSON.stringify(require.resolve('clsx'))};
+          ${style ? `import * as react from ${JSON.stringify(require.resolve('react'))};
+            import * as react_dom from ${JSON.stringify(require.resolve('react-dom'))};
+            import * as react_jsx_runtime from ${JSON.stringify(require.resolve('react/jsx-runtime'))};
+            const ${cssName} = ${style};` : `import ${cssName} from './MenuSurface.module.css';`}
           ${surface}\nexport { MenuSurface };`, resolveDir: dirname(primitives),
       } : undefined)
     } }],
@@ -67,7 +75,7 @@ test('Bot trigger menus have opaque native surfaces without changing ordinary me
       await page.setContent(`<style>body{margin:20px;--dsw-menu-surface-fill:rgba(90,90,90,.6);--dsw-menu-backdrop-filter:none;--dsw-radius-lg:12px;--dsw-specific-menu:rgba(90,90,90,.6)}
         .columns{display:flex;gap:20px}section{position:relative;width:360px;height:210px}.underlay{position:absolute;inset:0;background:rgb(255,0,0);font-size:28px}textarea{margin-top:20px}</style><div id="root"></div>`)
       if (dark) await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
-      await page.addStyleTag({ content: bundled.outputFiles.find(file => file.path.endsWith('.css')).text })
+      await page.addStyleTag({ content: nativeCss ?? bundled.outputFiles.find(file => file.path.endsWith('.css')).text })
       await page.addScriptTag({ content: bundled.outputFiles.find(file => file.path.endsWith('.js')).text })
       await page.getByRole('textbox', { name: '输入消息' }).fill('@')
       const menu = page.locator('#bot [data-trigger-menu]')

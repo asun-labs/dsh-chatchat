@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,20 @@ if (harness && !isAbsolute(harness)) throw new Error('DSH_HARNESS must be an abs
 const manifest = harness ? join(resolve(harness), 'package.json') : join(productRoot, 'package.json')
 if (!existsSync(manifest)) throw new Error(`DSH SDK installation package.json was not found: ${manifest}`)
 export const desktopRequire = createRequire(manifest)
+
+// DSH 0.3 exposes SlotCore from the browser registration rather than its empty Host entry.
+export function nativeSlotCore() {
+  const name = '@deepseek-ai/dsh-client-ui-slots'
+  const host = desktopRequire(name)
+  if (host.SlotCore) return host.SlotCore
+  let core
+  const load = ({ id, factory }) => {
+    if (id === name) core = factory(desktopRequire).SlotCore
+  }
+  new Function('window', readFileSync(desktopRequire.resolve(name + '/client'), 'utf8'))({ __ModuleLoader__: { load } })
+  if (!core) throw new Error('Native Client did not expose SlotCore')
+  return core
+}
 
 export const chromiumLaunchOptions = chromium => ({
   headless: true,

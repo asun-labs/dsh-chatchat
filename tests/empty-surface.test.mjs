@@ -1,8 +1,7 @@
-import { desktopRequire } from './test-environment.mjs'
+import { nativeSlotCore, desktopRequire } from './test-environment.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -12,7 +11,7 @@ import { createSource } from '../src/client/sources.js'
 const require = createRequire(import.meta.url)
 const { build } = require('esbuild')
 const desktop = desktopRequire
-const { SlotCore } = await import(pathToFileURL(desktop.resolve('@deepseek-ai/dsh-client-ui-slots')).href)
+const SlotCore = nativeSlotCore()
 
 test('an empty signed-out Bot surface keeps its sidebar and return action without retaining an undefined session', async t => {
   const page = new JSDOM('<main></main><aside></aside><section></section>')
